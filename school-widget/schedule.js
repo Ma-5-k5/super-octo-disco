@@ -39,13 +39,13 @@ const PALETTE = {
   empty: ["#495057", "#212529"], // расписание пустое
 };
 
-// ─────────────────────────── Пример расписания ───────────────────────────
+// ─────────────────────────── Расписание по умолчанию ───────────────────────────
+// Уроки уже вписаны. Время звонков примерное: поправь его в меню «🔔 Звонки».
 
 function sampleData() {
-  const L = (subject, room) => ({ subject, room });
   return {
     version: 1,
-    sample: true,
+    sample: true, // true = расписание ещё не меняли в меню
     theme: "color",
     vacation: null,
     bells: [
@@ -55,14 +55,19 @@ function sampleData() {
       { start: "11:35", end: "12:20" },
       { start: "12:30", end: "13:15" },
       { start: "13:25", end: "14:10" },
-      { start: "14:20", end: "15:05" },
     ],
     days: [
-      [L("Математика", "214"), L("Русский язык", "301"), L("Литература", "301"), L("Английский язык", "105"), L("История", "210"), L("Физкультура", "Спортзал")],
-      [L("Русский язык", "301"), L("Математика", "214"), L("Биология", "118"), L("География", "204"), L("Музыка", "Актовый зал")],
-      [L("Математика", "214"), L("Английский язык", "105"), L("Русский язык", "301"), L("Литература", "301"), L("ИЗО", "110"), L("Труд", "Мастерская")],
-      [L("Русский язык", "301"), L("Математика", "214"), L("История", "210"), L("Информатика", "312"), L("Физкультура", "Спортзал")],
-      [L("Математика", "214"), L("Литература", "301"), L("Английский язык", "105"), L("Русский язык", "301"), L("Биология", "118"), L("Физкультура", "Спортзал")],
+      // Понедельник — Երկուշաբթի
+      ["Մաթեմատիկա", "ԹԳՀԳ", "Մայրենի", "Մայրենի", "Բնություն", "Անգլերեն"],
+      // Вторник — Երեքշաբթի
+      ["Ֆիզկուլտուրա", "Մայրենի", "Անգլերեն", "Ռուսաց լեզու", "Մաթեմատիկա", "Առողջ ապրելակերպ"],
+      // Среда — Չորեքշաբթի
+      ["Մաթեմատիկա", "Իմ հայրենիք", "Մայրենի", "Մայրենի", "Տեխնոլոգիա", "Անգլերեն"],
+      // Четверг — Հինգշաբթի
+      ["Բնություն", "Երաժշտություն", "Ռուսաց լեզու", "Մայրենի", "Մաթեմատիկա", "Իմ հայրենիք"],
+      // Пятница — Ուրբաթ
+      ["Ռուսաց լեզու", "Անգլերեն", "Ֆիզկուլտուրա", "Մաթեմատիկա", "Կերպարվեստ", "Մայրենի"],
+      // Суббота
       [],
     ],
   };
@@ -223,7 +228,9 @@ function loadData() {
   const { fm, path } = storage();
   if (fm.fileExists(path)) {
     try {
-      return sanitize(JSON.parse(fm.readString(path)));
+      const stored = JSON.parse(fm.readString(path));
+      // Расписание ни разу не меняли — берём свежее расписание по умолчанию из скрипта.
+      if (!stored || !stored.sample) return sanitize(stored);
     } catch (e) {
       console.error(`Не получилось прочитать расписание: ${e}`);
       return sanitize(sampleData());
@@ -547,22 +554,26 @@ function addInfo(parent, v, th, size) {
   r.addSpacer();
 }
 
-// Короткий список уроков: «время  предмет».
+// Размер шрифта списка: чем больше уроков, тем мельче, чтобы влезли все.
+const listFontSize = (count) => (count <= 5 ? 12 : count === 6 ? 11 : 10);
+
+// Список уроков «время  предмет». Показывает все уроки (до max штук).
 function addList(parent, v, th, max) {
   addLine(parent, v.listTitle.toUpperCase(), Font.boldSystemFont(10), th.fg2);
-  parent.addSpacer(5);
+  parent.addSpacer(4);
   const items = v.list;
   if (!items.length) {
     addLine(parent, v.listEmpty || "Больше уроков нет", Font.semiboldSystemFont(12), th.fg, 3, 0.8);
     return;
   }
   const shown = items.length > max ? items.slice(0, max - 1) : items;
+  const size = listFontSize(shown.length);
   shown.forEach((l, i) => {
-    if (i) parent.addSpacer(3);
+    if (i) parent.addSpacer(shown.length <= 5 ? 3 : 1);
     const r = hstack(parent);
-    addLabel(r, hm2(l.start), Font.mediumMonospacedSystemFont(11), th.fg2);
+    addLabel(r, hm2(l.start), Font.mediumMonospacedSystemFont(size - 1), th.fg2);
     r.addSpacer(6);
-    addLabel(r, l.subject, Font.semiboldSystemFont(12), th.fg, 1, 0.75);
+    addLabel(r, l.subject, Font.semiboldSystemFont(size), th.fg, 1, 0.7);
     r.addSpacer();
   });
   if (items.length > shown.length) {
@@ -600,7 +611,36 @@ function addDayList(parent, lessons, st, th, max, isToday) {
   });
 }
 
+// Маленький виджет вечером / в выходной: все уроки следующего дня по номерам.
+function renderSmallDayList(w, v, th) {
+  w.setPadding(12, 14, 10, 14);
+  addHeader(w, v, th, 10);
+  w.addSpacer(2);
+  const lessons = v.list;
+  const t = hstack(w);
+  addLabel(t, v.title, Font.boldRoundedSystemFont(17), th.fg, 1, 0.6);
+  t.addSpacer(4);
+  addLabel(t, `с ${hm(lessons[0].start)}`, Font.semiboldSystemFont(10), th.fg2);
+  t.addSpacer();
+  w.addSpacer(4);
+  const shown = lessons.length > 7 ? lessons.slice(0, 6) : lessons;
+  const size = listFontSize(shown.length);
+  shown.forEach((l, i) => {
+    if (i && shown.length <= 5) w.addSpacer(2);
+    const r = hstack(w);
+    const num = r.addStack();
+    num.size = new Size(size + 2, 0);
+    addLabel(num, String(l.num), Font.boldRoundedSystemFont(size), th.fg2);
+    r.addSpacer(4);
+    addLabel(r, l.subject, Font.semiboldSystemFont(size), th.fg, 1, 0.7);
+    r.addSpacer();
+  });
+  if (lessons.length > shown.length) addLine(w, `и ещё ${lessonsWord(lessons.length - shown.length)}`, Font.mediumSystemFont(10), th.fg2);
+  w.addSpacer();
+}
+
 function renderSmall(w, v, th) {
+  if (!v.timer && v.list.length && v.kind !== "vacation") return renderSmallDayList(w, v, th);
   w.setPadding(14, 14, 12, 14);
   addHeader(w, v, th, 11);
   w.addSpacer(3);
@@ -612,10 +652,6 @@ function renderSmall(w, v, th) {
     addLine(w, v.timer.label, Font.semiboldSystemFont(11), th.fg2);
     addTimer(w, v.timer.date, Font.boldRoundedSystemFont(28), th.fg);
     addInfo(w, v, th, 10);
-  } else if (v.list.length && v.kind !== "vacation") {
-    const shown = v.list.slice(0, v.list.length > 4 ? 3 : 4);
-    shown.forEach((l) => addLine(w, `${hm2(l.start)}  ${l.subject}`, Font.semiboldSystemFont(11), th.fg, 1, 0.75));
-    if (v.list.length > shown.length) addLine(w, `и ещё ${lessonsWord(v.list.length - shown.length)}`, Font.mediumSystemFont(10), th.fg2);
   } else {
     addInfo(w, v, th, 11);
   }
@@ -645,8 +681,8 @@ function renderMedium(w, v, th) {
   right.size = new Size(150, 0);
   right.backgroundColor = th.card;
   right.cornerRadius = 14;
-  right.setPadding(9, 10, 9, 8);
-  if (v.listTitle) addList(right, v, th, 5);
+  right.setPadding(8, 10, 8, 8);
+  if (v.listTitle) addList(right, v, th, 7);
   else addLine(right, v.kind === "empty" ? "Заполни расписание в приложении Scriptable" : "Уроков пока нет", Font.semiboldSystemFont(12), th.fg, 4);
   right.addSpacer();
 }
@@ -690,7 +726,7 @@ function renderLarge(w, v, st, th) {
   if (title && lessons.length) {
     addLine(w, title.toUpperCase(), Font.boldSystemFont(10), th.fg2);
     w.addSpacer(4);
-    addDayList(w, lessons, st, th, 7, schoolDay);
+    addDayList(w, lessons, st, th, schoolDay ? 7 : 8, schoolDay);
   }
   w.addSpacer();
 }
@@ -884,7 +920,7 @@ function fillMain(t) {
   row(t, "📚 Расписание уроков", null, null, { font: Font.boldSystemFont(24), height: 64, isHeader: true });
   row(t, `${v.label || "Сейчас"}: ${v.title}`, joinDot(v.room, v.info || v.when), null, { font: Font.semiboldSystemFont(15) });
   if (DATA.sample) {
-    row(t, "👋 Сейчас тут пример расписания", "Нажми на день недели и впиши свои уроки, а в «Звонках» поставь время уроков.", null, {
+    row(t, "👋 Уроки уже вписаны", "Время уроков пока примерное. Поставь своё в «🔔 Звонки» (проще через «⚡ Заполнить автоматически»).", null, {
       bg: Color.dynamic(new Color("#FFF4CC"), new Color("#3A3000")),
       height: 80,
     });
