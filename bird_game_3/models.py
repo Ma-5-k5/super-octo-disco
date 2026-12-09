@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 from panda3d.core import (NodePath, TransparencyAttrib, Texture as PandaTexture,
-                          FrameBufferProperties, PerspectiveLens)
+                          FrameBufferProperties, PerspectiveLens, ColorBlendAttrib)
 from ursina import (Entity, Mesh, Shader, Vec2, Vec3, Vec4, Color, Text, Button, Quad,
                     camera, scene, destroy, application, mouse, held_keys)
 import ursina.text as _ursina_text
@@ -489,6 +489,15 @@ def E(mesh=None, parent=None, pos=(0, 0, 0), rot=(0, 0, 0), scale=1, color=(1, 1
 def make_transparent(e, depth_write=False):
     e.setTransparency(TransparencyAttrib.MAlpha)
     e.setDepthWrite(depth_write)
+
+
+def make_additive(e):
+    """Аддитивное смешивание — для свечений (не темнит фон)."""
+    e.setTransparency(TransparencyAttrib.MAlpha)
+    e.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha,
+                                      ColorBlendAttrib.OOne))
+    e.setDepthWrite(False)
+    e.setBin("fixed", 10)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1396,9 +1405,9 @@ class BirdModel(Entity):
     def _build_halo(self, glow_col):
         hb = MeshBuilder().add("sphere_hi", (0, 0, 0), 1.0, color=glow_col)
         self.halo = E(hb.build(), parent=self.pose, pos=tuple(self.C + np.array([0, 0.05, 0])),
-                      scale=(1.5, 1.4, 1.7), emissive=1.0, alpha=0.14)
-        self.halo.setDepthWrite(False)
-        self.halo.base_alpha = 0.14
+                      scale=(1.35, 1.25, 1.55), emissive=1.0, alpha=0.13)
+        make_additive(self.halo)
+        self.halo.base_alpha = 0.13
         self.halo_col = rgba(glow_col)
 
     def _embers_init(self, n):
@@ -1406,6 +1415,7 @@ class BirdModel(Entity):
         self.ember_cols = [rgba(cc) for cc in cols]
         for _ in range(n):
             e = E(shared_mesh("box"), parent=scene, scale=0.05, emissive=1.0, alpha=0.9)
+            make_additive(e)
             e.life = random.uniform(0, 1.2)
             e.max_life = random.uniform(0.8, 1.5)
             e.vel = Vec3(0, 0, 0)
@@ -1625,7 +1635,7 @@ class EggModel(Entity):
         self.tgt_spots = self.cur_spots
         self.glow = E(MeshBuilder().add("sphere_hi", (0, 0.66, 0), 1.0, color="#ffffff").build(), parent=self,
                       scale=(1.25, 1.2, 1.25), emissive=1.0, alpha=0.0)
-        self.glow.setDepthWrite(False)
+        make_additive(self.glow)
         self.glow_col = rgba(shell)
         self.glow_a = 0.0
         self.set_crack(0.0)
@@ -2222,7 +2232,7 @@ class Effects(Entity):
                     e.rotation_y += fx.spin * dt
                     e.rotation_x += fx.spin * 0.7 * dt
             s = [fx.s0[i] + (fx.s1[i] - fx.s0[i]) * (k if fx.kind != "ring" else 1 - (1 - k) ** 2) for i in range(3)]
-            e.scale = s
+            e.scale = (max(1e-4, s[0]), max(1e-4, s[1]), max(1e-4, s[2]))
             if fx.kind == "mote":
                 a = fx.a0 * math.sin(k * math.pi)
             elif fx.kind == "marker":
@@ -2281,7 +2291,9 @@ class PreviewRenderer:
         if not self.ok:
             return None
         m = BirdModel(bird_id, skin, evolved, parent=self.holder, particles=False)
-        m.rotation_y = 205
+        m.rotation_y = -28
+        if m.halo is not None:
+            m.halo.visible = False
         for lid in m.lids:
             lid.rotation_x = -105
         h = m.height
