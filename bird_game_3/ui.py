@@ -227,7 +227,7 @@ class Stage:
                  math.cos(math.radians(self.yaw)) * math.cos(math.radians(self.pitch)))
         target = Vec3(0, self.cy, 0)
         camera.position = target + d * self.dist
-        camera.look_at(target)
+        camera.lookAt(target, Vec3(0, 1, 0))
         # подиум: пульс кольца
         t = time.time()
         if self.podium.enabled:

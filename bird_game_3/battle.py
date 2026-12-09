@@ -230,7 +230,7 @@ class CameraRig:
         t = _time.time()
         off = Vec3(math.sin(t * 37.1) * shake * 0.45, math.sin(t * 41.7 + 1.3) * shake * 0.45, 0)
         camera.position = self.pos + off
-        camera.look_at(self.look + off * 0.5)
+        camera.lookAt(self.look + off * 0.5, Vec3(0, 1, 0))
         camera.rotation_z = math.sin(t * 23.0) * shake * 3.0
         self.trauma = max(0.0, self.trauma - dt * 1.6)
         # FOV от скорости
