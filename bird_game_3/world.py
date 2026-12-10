@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — world.py
+BIRD GAME 3 v3.9 — world.py
 Карты: рельеф (карта высот), декор, коллизии (AABB/цилиндры + провода со
 spatial hash), ломающиеся объекты, пикапы, небо, вода, атмосферные частицы,
-точки появления и картинка миникарты.
+точки появления (в т.ч. базы команд), точки «Хот-Спота», картинка миникарты.
+Карты «Хот-Спота»: Водокачка (1 точка), Переправа (2), Теплотрасса (3).
 """
 
 import math
@@ -115,6 +116,8 @@ class Breakable:
 
 
 class Pickup:
+    far = False
+
     def __init__(self, world, kind, x, y, z, respawn=True, life=None):
         self.world = world
         self.kind = kind
@@ -164,7 +167,9 @@ class Pickup:
                 self.ring.enabled = False
                 return
             blink = self.life < 4 and int(self.life * 6) % 2 == 0
-            self.e.visible = not blink
+            self.e.visible = not blink and not self.far
+        if self.far:
+            return
         self.pos = self.base + Vec3(0, 1.1 + math.sin(self.t * 2.6) * 0.22, 0)
         self.e.position = self.pos
         self.e.rotation_y = self.t * 90
@@ -177,11 +182,13 @@ class Pickup:
 # ═══════════════════════════════════════════════════════════════════════════
 
 class World:
-    def __init__(self, map_id, quality="medium", seed=None, effects=None, mode="br", progress=None):
+    def __init__(self, map_id, gfx=None, seed=None, effects=None, mode="br", progress=None):
         self.map_id = map_id
         self.m = D.MAPS[map_id]
         self.mode = mode
-        self.q = D.QUALITY_PRESETS[quality]
+        if not isinstance(gfx, dict):
+            gfx = D.graphics({"quality": gfx if gfx in D.QUALITY_PRESETS else "medium"})
+        self.q = gfx
         self.decor_k = self.q["decor"]
         self.rng = random.Random(seed if seed is not None else random.randrange(1 << 30))
         self.nrng = np.random.default_rng(self.rng.randrange(1 << 30))
@@ -202,6 +209,10 @@ class World:
         self.zones = []
         self.statue = None
         self.extra_entities = []
+        self.points = []
+        self.custom_water = False
+        self._anchors = {}
+        self._cull_t = 0.0
         self._amb_t = 0.0
         self._progress = progress or (lambda f, s: None)
 
@@ -222,6 +233,11 @@ class World:
         self._build_sky()
         self._apply_light()
         self._progress(0.85, "Ящики и пикапы")
+        for pt in self.m["gen"].get("points", []):
+            x, z = pt["pos"]
+            self.points.append({"id": pt["id"], "name": pt["name"], "x": float(x), "z": float(z),
+                                "r": float(pt["r"]),
+                                "y": self.surface_y(x, z, below=max(self.floor_y(x, z), 0.0) + 3.0)})
         self._place_breakables()
         self._place_pickups()
         self._progress(1.0, "Готово")
@@ -500,16 +516,49 @@ class World:
         a = self.rng.uniform(0, math.tau)
         return math.cos(a) * rmin, math.sin(a) * rmin
 
+    def team_anchor(self, team):
+        """Точка базы команды: из карты или найденная автоматически (север/юг)."""
+        team = team or "A"
+        g = self.m["gen"]
+        if "team_spawns" in g:
+            return g["team_spawns"][team]
+        if team in self._anchors:
+            return self._anchors[team]
+        sgn = 1 if team == "A" else -1
+        best = None
+        for frac in (0.74, 0.68, 0.62, 0.56, 0.5, 0.44):
+            for ox in (0, 6, -6, 12, -12, 20, -20, 28, -28):
+                z = sgn * self.R * frac
+                if self.is_open(ox, z, 5.0) and self.is_open(ox + 6, z, 2.5) and self.is_open(ox - 6, z, 2.5):
+                    best = (ox, z)
+                    break
+            if best:
+                break
+        if best is None:
+            best = (0.0, sgn * self.R * 0.6)
+        self._anchors[team] = best
+        return best
+
+    def team_spawn_points(self, n, team, air=0.05, spread=4.0):
+        sx, sz = self.team_anchor(team)
+        sgn = -1 if sz > 0 else 1
+        pts = []
+        for i in range(n):
+            ox = (i - (n - 1) / 2) * spread
+            x, z = sx + ox, sz + sgn * 6.0
+            if not self.is_open(x, z, 1.2):
+                for _ in range(12):
+                    x2, z2 = x + self.rng.uniform(-6, 6), z + self.rng.uniform(-6, 6)
+                    if self.is_open(x2, z2, 1.2):
+                        x, z = x2, z2
+                        break
+            pts.append(Vec3(x, self.surface_y(x, z) + air, z))
+        return pts
+
     def spawn_points(self, n, mode="br", team=None):
         pts = []
-        if mode == "team" and "team_spawns" in self.m["gen"]:
-            sx, sz = self.m["gen"]["team_spawns"][team or "A"]
-            sgn = -1 if sz > 0 else 1
-            for i in range(n):
-                ox = (i - (n - 1) / 2) * 4.0
-                x, z = sx + ox, sz + sgn * 6.0
-                pts.append(Vec3(x, self.surface_y(x, z) + 0.05, z))
-            return pts
+        if team is not None:
+            return self.team_spawn_points(n, team)
         if mode == "duel":
             a0 = self.rng.uniform(0, math.tau)
             for i in range(n):
@@ -527,6 +576,16 @@ class World:
         if mode == "waves":
             x, z = self.random_open(self.R * 0.2)
             return [Vec3(x, self.surface_y(x, z) + 10.0, z)]
+        if mode == "ground":
+            # «Ковёр»: по кругу, но на земле и в открытых местах
+            a0 = self.rng.uniform(0, math.tau)
+            for i in range(n):
+                a = a0 + math.tau * i / n
+                x, z = math.cos(a) * self.R * 0.55, math.sin(a) * self.R * 0.55
+                if not self.is_open(x, z, 1.5):
+                    x, z = self.random_open(self.R * 0.7, self.R * 0.35, r=1.5)
+                pts.append(Vec3(x, self.surface_y(x, z) + 0.05, z))
+            return pts
         a0 = self.rng.uniform(0, math.tau)
         for i in range(n):
             a = a0 + math.tau * i / n + self.rng.uniform(-0.12, 0.12)
@@ -617,10 +676,11 @@ class World:
         if not self.glow.empty():
             for mesh in self.glow.build_chunks(60000):
                 self.static_parts.append(M.E(mesh, parent=self.root, emissive=1.0))
-        for wx, wz, wr, wy in self.water:
-            wm = M.MeshBuilder().add("disc", (0, 0, 0), (wr * 2, 1, wr * 2),
-                                     color=self.m["gen"].get("water", "#3b6b8a")).build()
-            w = M.E(wm, parent=self.root, pos=(wx, wy, wz), emissive=0.25, alpha=0.82)
+        if self.water and not self.custom_water:
+            wb = M.MeshBuilder()
+            for wx, wz, wr, wy in self.water:
+                wb.add("disc", (wx, wy, wz), (wr * 2, 1, wr * 2), color=self.m["gen"].get("water", "#3b6b8a"))
+            w = M.E(wb.build(), parent=self.root, emissive=0.25, alpha=0.82)
             self.extra_entities.append(w)
 
     def _build_sky(self):
@@ -737,6 +797,22 @@ class World:
 
     # ── кадр ─────────────────────────────────────────────────────────────
     def update(self, dt, cam_pos=None):
+        self._cull_t -= dt
+        if cam_pos is not None and self._cull_t <= 0:
+            # дальние ящики и пикапы не рисуем и не анимируем
+            self._cull_t = 0.3
+            vd = self.q.get("view_dist", 260.0) * 0.55
+            vd2 = vd * vd
+            cx, cz = cam_pos.x, cam_pos.z
+            for b in self.breakables:
+                far = (b.pos.x - cx) ** 2 + (b.pos.z - cz) ** 2 > vd2
+                if far != getattr(b, "far", False):
+                    b.far = far
+                    b.e.visible = not far
+            for p in self.pickups:
+                p.far = (p.base.x - cx) ** 2 + (p.base.z - cz) ** 2 > vd2
+                p.e.visible = not p.far
+                p.ring.visible = not p.far
         for b in self.breakables:
             b.update(dt)
         alive = []
@@ -755,7 +831,9 @@ class World:
     def _ambient(self, dt, cam):
         kind = self.m.get("particles")
         q = self.q["particles"]
-        rate = {"dust": 10, "sand": 18, "fireflies": 9, "smoke": 4, "mist": 5}.get(kind, 0) * q
+        if not self.q.get("ambient", True):
+            return
+        rate = {"dust": 10, "sand": 18, "fireflies": 9, "smoke": 4, "mist": 5, "snow": 26}.get(kind, 0) * q
         self._amb_t += dt * rate
         c = self.m.get("particle_color", "#ffffff")
         while self._amb_t >= 1.0:
@@ -778,6 +856,10 @@ class World:
                 g = self.ground_y(p.x, p.z)
                 p.y = g + random.uniform(0.5, 4)
                 self.effects.mote(p, c, 3.5, 7.0, (0.4, 0.05, 0.2), 0.14, mesh="sphere")
+            elif kind == "snow":
+                p.y = cam.y + random.uniform(4, 16)
+                self.effects.mote(p, c, 0.09, 6.0, (random.uniform(0.2, 0.8), random.uniform(-2.2, -1.4),
+                                                     random.uniform(-0.2, 0.4)), 0.9)
 
     def destroy(self):
         for p in self.pickups:
@@ -1445,3 +1527,356 @@ class World:
             x0, z0, x1, z1 = rect_of(zid)
             for xx in (x0 + 2, x1 - 2):
                 self.add_cols(M.deco_palm(mb, xx, 0, (z0 + z1) / 2, 8, rng))
+
+    # ═════════════════════════════════════════════════════════════════════
+    #  КАРТЫ «ПЛАНА ХОТ-СПОТ»
+    # ═════════════════════════════════════════════════════════════════════
+
+    def _team_base(self, team, color):
+        """База команды: площадка, П-образная стенка к краю карты, флагшток."""
+        mb, gl = self.mb, self.glow
+        sx, sz = self.team_anchor(team)
+        sgn = 1 if sz > 0 else -1
+        self._flatten_disc(sx, sz, 16, 0.0)
+        mb.add("box", (sx, 0.08, sz), (26, 0.16, 18), color="#52525b")
+        mb.add("box", (sx, 0.17, sz - sgn * 8.6), (26, 0.04, 0.5), color=color)
+        back = sz + sgn * 9.5
+        mb.add("box", (sx, 1.6, back), (28, 3.2, 1.0), color="#57534e")
+        self.add_col(("box", sx - 14, 0, back - 0.5, sx + 14, 3.2, back + 0.5))
+        for side in (-1, 1):
+            x = sx + side * 14
+            mb.add("box", (x, 1.6, sz + sgn * 3), (1.0, 3.2, 13), color="#57534e")
+            self.add_col(("box", x - 0.5, 0, sz + sgn * 3 - 6.5, x + 0.5, 3.2, sz + sgn * 3 + 6.5))
+        fx, fz = sx + 10, back - sgn * 2
+        mb.add("cyl", (fx, 0, fz), (0.25, 12, 0.25), color="#d4d4d8")
+        gl.add("box", (fx + 1.6, 10.6, fz), (3.0, 1.8, 0.08), color=color)
+        gl.add("box", (sx, 3.25, back - sgn * 0.52), (24, 0.3, 0.06), color=color)
+        self.zones.append({"id": "base" + team, "name": f"База: {D.TEAM_NAMES[team]}",
+                           "center": (sx, sz), "size": (28, 20)})
+
+    def _point_pad(self, x, z, r, y=0.0, color="#94a3b8"):
+        """Площадка точки: бетонный круг и разметка."""
+        self.mb.add("disc", (x, y + 0.05, z), (r * 2, 1, r * 2), color=color)
+        self.mb.add("disc", (x, y + 0.07, z), (r * 1.6, 1, r * 1.6), color=D.shade(color, -0.12))
+
+    def _perimeter_fence(self, h=2.8, color="#64748b", n=44):
+        rr = self.R * 0.97
+        for i in range(n):
+            a0 = i / n * math.tau
+            a1 = (i + 1) / n * math.tau
+            pa = np.array([math.cos(a0) * rr, self.ground_y(math.cos(a0) * rr, math.sin(a0) * rr), math.sin(a0) * rr])
+            pb = np.array([math.cos(a1) * rr, 0, math.sin(a1) * rr])
+            pa[1] = 0
+            M.deco_fence(self.mb, pa, pb, h, color)
+
+    def _clear_of(self, x, z, r, keep):
+        """Свободно ли место от точек, баз и уже занятых прямоугольников keep."""
+        for pt in self.m["gen"].get("points", []):
+            px, pz = pt["pos"]
+            if math.hypot(x - px, z - pz) < pt["r"] + r + 2:
+                return False
+        for t in ("A", "B"):
+            ax, az = self.team_anchor(t)
+            if abs(x - ax) < 16 + r and abs(z - az) < 14 + r:
+                return False
+        for (kx, kz, kr) in keep:
+            if math.hypot(x - kx, z - kz) < kr + r:
+                return False
+        return math.hypot(x, z) < self.R * 0.9 - r
+
+    # ── Водокачка ─────────────────────────────────────────────────────────
+    def _gen_pump(self):
+        rng = self.rng
+        mb, gl = self.mb, self.glow
+        pal = self.m["palette"]
+        self._flatten_disc(0, 0, 20, 0.0)
+        # водонапорная башня над точкой
+        legs = [(5.2, 5.2), (5.2, -5.2), (-5.2, 5.2), (-5.2, -5.2)]
+        for lx, lz in legs:
+            mb.add("cyl8", (lx, 0, lz), (1.2, 18.5, 1.2), color="#6b7280")
+            self.add_col(("cyl", lx, lz, 0.7, 0, 18.5))
+        for (ax, az), (bx, bz) in ((legs[0], legs[1]), (legs[1], legs[3]), (legs[3], legs[2]), (legs[2], legs[0])):
+            for y0, y1 in ((2.0, 9.0), (9.0, 2.0), (10.0, 17.0), (17.0, 10.0)):
+                mb.add_segment((ax, y0, az), (bx, y1, bz), 0.22, "#4b5563")
+        mb.add("cyl12", (0, 18.5, 0), (15.0, 7.0, 15.0), color="#b45309")
+        for k in range(6):
+            mb.add("cyl12", (0, 19.0 + k * 1.1, 0), (15.15, 0.12, 15.15), color="#92400e")
+        mb.add("cone8", (0, 25.5, 0), (16.0, 3.4, 16.0), color="#7c2d12")
+        mb.add("cyl12", (0, 18.3, 0), (17.5, 0.25, 17.5), color="#3f3f46")
+        self.add_col(("cyl", 0, 0, 7.6, 18.1, 25.6))
+        self.add_col(("cyl", 0, 0, 3.0, 25.6, 28.8))
+        self.roofs.append((-4.5, -4.5, 4.5, 4.5, 25.6))
+        gl.add("sphere", (0, 29.0, 0), 0.6, color="#ef4444")
+        mb.add("cyl", (0, 0, 0), (1.4, 18.5, 1.4), color="#78716c")
+        self.add_col(("cyl", 0, 0, 0.8, 0, 18.5))
+        self._point_pad(0, 0, 11, 0.0, "#9ca3af")
+        self.zones.append({"id": "tower", "name": "Точка A — Башня", "center": (0, 0), "size": (24, 24)})
+        keep = [(0, 0, 14)]
+        # насосные станции и цеха по кольцу
+        for i, (bx, bz) in enumerate([(-30, 18), (30, -18), (-34, -22), (34, 22)]):
+            w, d, h = rng.uniform(12, 16), rng.uniform(9, 12), rng.uniform(6, 9)
+            self.add_cols(M.deco_building(mb, gl, bx, bz, w, d, h, rng.choice(pal[:3]), rng, roof="pitched",
+                                          lit=0.15))
+            keep.append((bx, bz, max(w, d) * 0.7))
+            self.roofs.append((bx - w / 2 + 1, bz - d / 2 + 1, bx + w / 2 - 1, bz + d / 2 - 1, h + 0.5))
+        self.zones.append({"id": "pumps", "name": "Насосная", "center": (-32, 0), "size": (20, 50)})
+        self.zones.append({"id": "shop", "name": "Цех", "center": (32, 0), "size": (20, 50)})
+        # трубы по земле — укрытия
+        for x0, z0, x1, z1 in [(-24, 18, -8, 6), (8, -6, 24, -18), (-26, -20, -9, -7), (9, 7, 26, 20)]:
+            a, b = np.array([x0, 0.9, z0]), np.array([x1, 0.9, z1])
+            mb.add_segment(a, b, 1.3, "#475569", prim="cyl")
+            n = int(np.linalg.norm(b - a) // 4) + 1
+            for k in range(n + 1):
+                q = a + (b - a) * (k / n)
+                mb.add("box", (q[0], 0.3, q[2]), (0.6, 0.6, 1.8), color="#3f3f46")
+                self.add_col(("box", q[0] - 1.0, 0, q[2] - 1.0, q[0] + 1.0, 1.6, q[2] + 1.0))
+        # контейнеры и штабеля
+        for _ in range(int(14 * max(0.6, self.decor_k))):
+            for _t in range(20):
+                x, z = rng.uniform(-60, 60), rng.uniform(-48, 48)
+                if self._clear_of(x, z, 7, keep):
+                    along = rng.choice(["x", "z"])
+                    lv = rng.randint(1, 2)
+                    for k in range(lv):
+                        self.add_cols(M.deco_container(mb, x, k * 2.6, z, rng.choice(pal), along, 8.0))
+                    keep.append((x, z, 6))
+                    self.roofs.append((x - 1, z - 1, x + 1, z + 1, lv * 2.6))
+                    break
+        # фонари, деревья по краю
+        for i in range(10):
+            a = i / 10 * math.tau + 0.3
+            x, z = math.cos(a) * 46, math.sin(a) * 46
+            if self._clear_of(x, z, 2, keep):
+                self.add_cols(M.deco_lamp(mb, gl, x, 0, z, 8.0, "#fef9c3", (-math.cos(a), -math.sin(a))))
+        for _ in range(int(26 * self.decor_k)):
+            a = rng.uniform(0, math.tau)
+            d = rng.uniform(self.R * 0.78, self.R * 0.92)
+            x, z = math.cos(a) * d, math.sin(a) * d
+            if self._clear_of(x, z, 3, keep):
+                self.add_cols(M.deco_tree(mb, x, self.ground_y(x, z), z, rng.uniform(5, 8), "#4d7c0f", rng=rng))
+        self._team_base("A", "#3b82f6")
+        self._team_base("B", "#ef4444")
+        self._perimeter_fence(3.0, "#71717a")
+        for _ in range(10):
+            self.free_spots.append(self.random_open(self.R * 0.7, 14, r=3))
+
+    # ── Переправа ─────────────────────────────────────────────────────────
+    def _gen_crossing(self):
+        g = self.m["gen"]
+        rng = self.rng
+        mb, gl = self.mb, self.glow
+        W_, depth = g["river_width"], g["river_depth"]
+        X, Z = self._grid_xz()
+        bend = 4.0 * np.sin(X / 23.0)
+        dz = np.abs(Z - bend)
+        k = np.clip(1 - (dz - W_ / 2) / 7.0, 0, 1)
+        k = k * k * (3 - 2 * k)
+        self.H = self.H * (1 - k) - depth * k
+        # вода по руслу (физика — диски, картинка — одна полоса)
+        wy = -depth + 1.2
+        xs = np.arange(-self.E, self.E + 1, W_ * 0.4)
+        for x in xs:
+            zc = 4.0 * math.sin(x / 23.0)
+            self.water.append((float(x), float(zc), W_ * 0.42, wy))
+        self.custom_water = True
+        wb = M.MeshBuilder()
+        for i in range(len(xs) - 1):
+            x0, x1 = xs[i], xs[i + 1]
+            z0, z1 = 4.0 * math.sin(x0 / 23.0), 4.0 * math.sin(x1 / 23.0)
+            wb.add_segment((x0, wy, z0), (x1, wy, z1), 0.05, g["water"])
+            wb.add("box", ((x0 + x1) / 2, wy, (z0 + z1) / 2), (x1 - x0 + 0.6, 0.05, W_ * 0.84),
+                   (0, -math.degrees(math.atan2(z1 - z0, x1 - x0)), 0), color=g["water"])
+        self.extra_entities.append(M.E(wb.build(), parent=self.root, emissive=0.3, alpha=0.8))
+        keep = []
+        # каменный мост (точка A)
+        bx = -38.0
+        zc = 4.0 * math.sin(bx / 23.0)
+        L = W_ + 16
+        mb.add("box", (bx, 0.6, zc), (8, 0.8, L), color="#a8a29e")
+        self.add_col(("box", bx - 4, 0.2, zc - L / 2, bx + 4, 1.0, zc + L / 2))
+        for side in (-1, 1):
+            mb.add("box", (bx + side * 3.8, 1.55, zc), (0.5, 1.1, L), color="#78716c")
+            self.add_col(("box", bx + side * 3.8 - 0.25, 1.0, zc - L / 2, bx + side * 3.8 + 0.25, 2.1, zc + L / 2))
+        for pz in (-W_ / 4, W_ / 4):
+            mb.add("cyl8", (bx, -depth - 1, zc + pz), (5.0, depth + 1.2, 3.0), color="#78716c")
+            self.add_col(("cyl", bx, zc + pz, 2.0, -depth - 1, 0.2))
+        self._point_pad(bx, zc, 9, 1.0, "#d6d3d1")
+        keep.append((bx, zc, 14))
+        # железный мост (точка B)
+        bx2 = 38.0
+        zc2 = 4.0 * math.sin(bx2 / 23.0)
+        mb.add("box", (bx2, 0.6, zc2), (9, 0.6, L), color="#52525b")
+        self.add_col(("box", bx2 - 4.5, 0.3, zc2 - L / 2, bx2 + 4.5, 0.9, zc2 + L / 2))
+        for side in (-1, 1):
+            x = bx2 + side * 4.4
+            mb.add("box", (x, 1.3, zc2), (0.35, 0.8, L), color="#7f1d1d")
+            self.add_col(("box", x - 0.2, 0.9, zc2 - L / 2, x + 0.2, 1.7, zc2 + L / 2))
+            n = 8
+            for i in range(n + 1):
+                z = zc2 - L / 2 + i * L / n
+                mb.add("box", (x, 3.6, z), (0.35, 6.0, 0.35), color="#991b1b")
+                if i < n:
+                    z2 = z + L / n
+                    mb.add_segment((x, 0.9, z), (x, 6.6, z2), 0.25, "#7f1d1d")
+            mb.add("box", (x, 6.6, zc2), (0.4, 0.4, L), color="#7f1d1d")
+        for i in range(5):
+            z = zc2 - L / 2 + i * L / 4
+            mb.add("box", (bx2, 6.6, z), (9.2, 0.3, 0.3), color="#7f1d1d")
+        for pz in (-W_ / 4, W_ / 4):
+            mb.add("cyl8", (bx2, -depth - 1, zc2 + pz), (2.4, depth + 1.4, 2.4), color="#3f3f46")
+            self.add_col(("cyl", bx2, zc2 + pz, 1.2, -depth - 1, 0.3))
+        self._point_pad(bx2, zc2, 9, 0.9, "#a1a1aa")
+        keep.append((bx2, zc2, 14))
+        self.zones += [
+            {"id": "stone", "name": "Точка A — Каменный мост", "center": (bx, zc), "size": (18, 34)},
+            {"id": "iron", "name": "Точка B — Железный мост", "center": (bx2, zc2), "size": (18, 34)},
+            {"id": "river", "name": "Русло", "center": (0, 0), "size": (200, W_ + 6)},
+        ]
+        # деревня на берегах
+        for side in (-1, 1):
+            for i in range(4):
+                for _t in range(16):
+                    x = rng.uniform(-70, 70)
+                    z = side * rng.uniform(W_ / 2 + 12, 52)
+                    if self._clear_of(x, z, 8, keep) and abs(x - bx) > 12 and abs(x - bx2) > 12:
+                        w, d, h = rng.uniform(8, 12), rng.uniform(7, 10), rng.uniform(4.5, 7)
+                        col = rng.choice(["#e7e5e4", "#fde68a", "#fecaca", "#d6d3d1"])
+                        self.add_cols(M.deco_building(mb, gl, x, z, w, d, h, col, rng, base_y=self.ground_y(x, z),
+                                                      roof="pitched", lit=0.1))
+                        keep.append((x, z, max(w, d) * 0.75))
+                        break
+        # деревья, камни, ограды
+        for _ in range(int(g["trees"] * self.decor_k)):
+            for _t in range(10):
+                x, z = rng.uniform(-80, 80), rng.uniform(-80, 80)
+                if abs(z - 4.0 * math.sin(x / 23.0)) < W_ / 2 + 3:
+                    continue
+                if self._clear_of(x, z, 3, keep):
+                    self.add_cols(M.deco_tree(mb, x, self.ground_y(x, z), z, rng.uniform(5, 9), "#3f6212", rng=rng))
+                    keep.append((x, z, 3))
+                    break
+        for _ in range(int(16 * self.decor_k)):
+            x, z = rng.uniform(-70, 70), rng.uniform(-14, 14)
+            if self._clear_of(x, z, 2, keep):
+                self.add_cols(M.deco_rock(mb, x, self.ground_y(x, z), z, rng.uniform(1.2, 2.6), "#78716c", rng))
+        self._team_base("A", "#3b82f6")
+        self._team_base("B", "#ef4444")
+        self._perimeter_fence(2.4, "#78716c")
+        for _ in range(10):
+            self.free_spots.append(self.random_open(self.R * 0.75, 20, r=3))
+
+    # ── Теплотрасса ───────────────────────────────────────────────────────
+    def _gen_heatline(self):
+        rng = self.rng
+        mb, gl = self.mb, self.glow
+        pal = self.m["palette"]
+        pts = {p["id"]: p["pos"] for p in self.m["gen"]["points"]}
+        for p in pts.values():
+            self._flatten_disc(p[0], p[1], 14, 0.0)
+        keep = [(p[0], p[1], 12) for p in pts.values()]
+
+        def pipe(a, b, r=0.75, y=1.4):
+            a, b = np.array([a[0], y, a[1]]), np.array([b[0], y, b[1]])
+            mb.add_segment(a, b, r * 2, "#cbd5e1", prim="cyl")
+            mb.add_segment(a + (0, -r * 0.2, 0), b + (0, -r * 0.2, 0), r * 2.05, "#94a3b8", prim="cyl")
+            L = float(np.linalg.norm(b - a))
+            n = int(L // 5) + 1
+            for k in range(n + 1):
+                q = a + (b - a) * (k / n)
+                mb.add("box", (q[0], (y - r) / 2, q[2]), (0.5, y - r, 0.5), color="#57534e")
+            x0, x1 = min(a[0], b[0]) - r, max(a[0], b[0]) + r
+            z0, z1 = min(a[2], b[2]) - r, max(a[2], b[2]) + r
+            self.add_col(("box", x0, 0, z0, x1, y + r, z1))
+
+        # две нитки труб с востока на запад и П-образные «ворота»
+        for zz in (13.0, 16.0):
+            pipe((-88, zz), (32, zz))
+            pipe((60, zz), (88, zz))
+        for zz in (-13.0, -16.0):
+            pipe((-88, zz), (-60, zz))
+            pipe((-32, zz), (88, zz))
+        # ворота трубы над точкой C (север) и у котельной (юг)
+        for gx, zz in ((46, 14.5), (-46, -14.5)):
+            for dx in (-14, 14):
+                mb.add("cyl8", (gx + dx, 0, zz), (1.6, 7.8, 1.6), color="#cbd5e1")
+                self.add_col(("cyl", gx + dx, zz, 0.9, 0, 7.8))
+            mb.add_segment((gx - 14, 7.4, zz), (gx + 14, 7.4, zz), 1.6, "#cbd5e1", prim="cyl")
+            self.add_col(("box", gx - 14, 6.6, zz - 0.8, gx + 14, 8.2, zz + 0.8))
+            self.roofs.append((gx - 12, zz - 0.6, gx + 12, zz + 0.6, 8.2))
+        # точка A: котельная с трубой
+        ax, az = pts["A"]
+        self.add_cols(M.deco_building(mb, gl, ax - 8, az + 18, 22, 12, 10, "#9a3412", rng, roof="flat", lit=0.3))
+        keep.append((ax - 8, az + 18, 14))
+        self.roofs.append((ax - 18, az + 13, ax + 2, az + 23, 10.5))
+        cx, cz = ax + 8, az + 20
+        for k in range(8):
+            mb.add("cyl8", (cx, k * 5.0, cz), (3.2 - k * 0.15, 5.0, 3.2 - k * 0.15),
+                   color="#dc2626" if k % 2 == 0 else "#f8fafc")
+        self.add_col(("cyl", cx, cz, 1.6, 0, 40))
+        gl.add("sphere", (cx, 40.5, cz), 0.5, color="#ef4444")
+        self._point_pad(ax, az, 9, 0.0, "#94a3b8")
+        # точка B: гаражи
+        bx, bz = pts["B"]
+        for row in (-1, 1):
+            z = bz + row * 8
+            for i in range(-4, 5):
+                if i == 0:
+                    continue
+                x = bx + i * 4.2
+                col = rng.choice(["#64748b", "#475569", "#7c2d12", "#0f766e", "#6b7280"])
+                mb.add("box", (x, 1.5, z), (4.0, 3.0, 6.0), color=col)
+                mb.add("box", (x, 1.25, z - row * 3.02), (3.0, 2.4, 0.06), color=D.shade(col, -0.25))
+                mb.add("box", (x, 3.08, z), (4.1, 0.16, 6.2), color="#f1f5f9")
+            self.add_col(("box", bx - 4.2 * 4 - 2, 0, z - 3, bx - 2.2, 3.1, z + 3))
+            self.add_col(("box", bx + 2.2, 0, z - 3, bx + 4.2 * 4 + 2, 3.1, z + 3))
+            self.roofs.append((bx - 18, z - 2.6, bx - 3, z + 2.6, 3.1))
+            self.roofs.append((bx + 3, z - 2.6, bx + 18, z + 2.6, 3.1))
+        self._point_pad(bx, bz, 9, 0.0, "#94a3b8")
+        # точка C: под воротами трубы
+        self._point_pad(pts["C"][0], pts["C"][1], 9, 0.0, "#94a3b8")
+        self.zones += [
+            {"id": "boiler", "name": "Точка A — Котельная", "center": pts["A"], "size": (26, 26)},
+            {"id": "garages", "name": "Точка B — Гаражи", "center": pts["B"], "size": (40, 28)},
+            {"id": "gate", "name": "Точка C — Ворота трубы", "center": pts["C"], "size": (30, 24)},
+        ]
+        # панельки по краю
+        for i in range(int(10 * max(0.6, self.decor_k))):
+            for _t in range(16):
+                a = rng.uniform(0, math.tau)
+                d = rng.uniform(self.R * 0.62, self.R * 0.8)
+                x, z = math.cos(a) * d, math.sin(a) * d
+                if self._clear_of(x, z, 12, keep) and abs(z) > 24:
+                    h = rng.choice([15.5, 18.7, 27.5])
+                    w, dd = rng.choice([(30, 12), (12, 30), (24, 12)])
+                    self.add_cols(M.deco_building(mb, gl, x, z, w, dd, h, rng.choice(pal[:3]), rng, roof="flat",
+                                                  lit=0.35, window_col="#fde68a"))
+                    keep.append((x, z, max(w, dd) * 0.7))
+                    self.roofs.append((x - w / 2 + 1, z - dd / 2 + 1, x + w / 2 - 1, z + dd / 2 - 1, h + 0.5))
+                    break
+        # сугробы и ёлки
+        for _ in range(int(40 * self.decor_k)):
+            x, z = rng.uniform(-85, 85), rng.uniform(-85, 85)
+            if self._clear_of(x, z, 2.5, keep):
+                s_ = rng.uniform(1.5, 3.5)
+                mb.add("hemi", (x, -0.2, z), (s_ * 2, s_ * 0.6, s_ * 1.6), color="#f8fafc")
+        for _ in range(int(36 * self.decor_k)):
+            for _t in range(8):
+                a = rng.uniform(0, math.tau)
+                d = rng.uniform(self.R * 0.45, self.R * 0.92)
+                x, z = math.cos(a) * d, math.sin(a) * d
+                if self._clear_of(x, z, 3, keep):
+                    self.add_cols(M.deco_pine(mb, x, self.ground_y(x, z), z, rng.uniform(7, 12), "#14532d"))
+                    mb.add("cone", (x, self.ground_y(x, z) + 6.0, z), (2.2, 1.6, 2.2), color="#f8fafc")
+                    keep.append((x, z, 3))
+                    break
+        # фонари вдоль труб
+        for i in range(12):
+            x = -80 + i * 14.5
+            z = 20.0 if i % 2 == 0 else -20.0
+            if self._clear_of(x, z, 1.5, keep):
+                self.add_cols(M.deco_lamp(mb, gl, x, 0, z, 7.0, "#fde68a", (0, -1 if z > 0 else 1)))
+        self._team_base("A", "#3b82f6")
+        self._team_base("B", "#ef4444")
+        self._perimeter_fence(2.6, "#94a3b8", 52)
+        for _ in range(12):
+            self.free_spots.append(self.random_open(self.R * 0.75, 18, r=3))

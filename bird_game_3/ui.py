@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — ui.py
+BIRD GAME 3 v3.9 — ui.py
 Экраны: загрузка, главное меню (жест админки на логотипе), ангар (3D-подиум,
 орбита, карточки с превью, фильтры/сортировка/поиск, панели способностей,
-скинов и эволюции, прокачка), магазин (яйца в гнезде, пити, кинематик
-вылупления, предметы), выбор боя, итоги, настройки, админ-панель, тосты,
-модальные подтверждения.
+скинов и эволюции, прокачка), магазин на живой ферме (яйца в гнезде, пити,
+кинематик вылупления, предметы), экран «Играть» (категории, под-режимы,
+постеры карт, Hyper Bird, звания/Эло, поиск матча), итоги, настройки с
+вкладками и тонкой графикой, админ-панель, тосты, модальные подтверждения.
+Каждый экран умеет пересобраться под новый размер окна с сохранением состояния.
 """
 
 import math
 import random
 import time
+
+import numpy as np
 
 from ursina import Entity, Vec3, Color, Text, camera, scene, mouse, held_keys, window, destroy, Texture
 
@@ -36,7 +40,8 @@ def smooth(t):
 
 
 def fullscreen_rect(parent, color, alpha, z=0.0, collider=False):
-    e = Entity(parent=parent, model="quad", scale=(ar() * 1.02, 1.02), color=M.col(color, alpha), z=z)
+    # с запасом по ширине: пока окно тянут мышью, фон не «отстаёт» от краёв
+    e = Entity(parent=parent, model="quad", scale=(max(ar() * 1.02, 4.0), 1.02), color=M.col(color, alpha), z=z)
     if collider:
         e.collider = "box"
     return e
@@ -57,6 +62,256 @@ def wrap(text, width_chars):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+#  ЖИВАЯ ФЕРМА — фон магазина
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _chicken_mesh(body="#f8f5ee", rng=None):
+    mb = M.MeshBuilder()
+    mb.add("sphere", (0, 0.34, 0), (0.42, 0.36, 0.52), color=body)
+    mb.add("wedge", (0, 0.36, -0.28), (0.26, 0.3, 0.2), (-60, 0, 0), color=D.shade(body, -0.08))
+    mb.add("sphere", (0, 0.62, 0.2), (0.22, 0.24, 0.22), color=body)
+    mb.add("box", (0, 0.77, 0.2), (0.04, 0.09, 0.14), color="#dc2626")
+    mb.add("box", (0, 0.55, 0.3), (0.04, 0.07, 0.04), color="#dc2626")
+    mb.add("cone", (0, 0.62, 0.3), (0.07, 0.1, 0.06), (90, 0, 0), color="#f59e0b")
+    for sx in (-1, 1):
+        mb.add("sphere", (sx * 0.085, 0.66, 0.27), (0.035, 0.035, 0.035), color="#111111")
+        mb.add("cyl", (sx * 0.08, 0.0, 0.0), (0.035, 0.2, 0.035), color="#f59e0b")
+        mb.add("box", (sx * 0.08, 0.01, 0.05), (0.08, 0.02, 0.12), color="#f59e0b")
+        mb.add("sphere", (sx * 0.2, 0.36, -0.02), (0.07, 0.22, 0.34), color=D.shade(body, -0.05))
+    return mb.build()
+
+
+def _cow_parts():
+    body = M.MeshBuilder()
+    body.add("box", (0, 1.25, 0), (1.1, 0.95, 2.1), color="#f5f5f4")
+    for (x, y, z, sx, sy, sz) in ((0.56, 1.35, 0.3, 0.02, 0.5, 0.6), (-0.56, 1.2, -0.4, 0.02, 0.45, 0.7),
+                                  (0.2, 1.73, -0.5, 0.5, 0.02, 0.5), (-0.56, 1.45, 0.55, 0.02, 0.3, 0.3),
+                                  (0.56, 1.1, -0.6, 0.02, 0.3, 0.4)):
+        body.add("box", (x, y, z), (sx, sy, sz), color="#1c1917")
+    for lx in (-0.38, 0.38):
+        for lz in (-0.8, 0.8):
+            body.add("box", (lx, 0.4, lz), (0.2, 0.8, 0.2), color="#e7e5e4")
+            body.add("box", (lx, 0.05, lz), (0.22, 0.1, 0.22), color="#292524")
+    body.add("sphere", (0, 0.8, -0.45), (0.4, 0.22, 0.4), color="#f9a8d4")
+    head = M.MeshBuilder()
+    head.add("box", (0, 0.0, 0.32), (0.5, 0.5, 0.6), color="#f5f5f4")
+    head.add("box", (0, -0.12, 0.64), (0.44, 0.3, 0.16), color="#fbcfe8")
+    head.add("box", (0.12, 0.12, 0.46), (0.2, 0.18, 0.02), color="#1c1917")
+    for sx in (-1, 1):
+        head.add("sphere", (sx * 0.2, 0.08, 0.58), (0.06, 0.06, 0.06), color="#111111")
+        head.add("cone", (sx * 0.2, 0.22, 0.25), (0.07, 0.22, 0.07), (0, 0, -sx * 35), color="#e7e5e4")
+        head.add("box", (sx * 0.34, 0.12, 0.2), (0.2, 0.07, 0.12), color="#f5f5f4")
+    tail = M.MeshBuilder()
+    tail.add("box", (0, -0.35, 0), (0.05, 0.7, 0.05), color="#f5f5f4")
+    tail.add("box", (0, -0.75, 0), (0.1, 0.16, 0.1), color="#1c1917")
+    return body.build(), head.build(), tail.build()
+
+
+class FarmAnimal:
+    """Курица: бродит по двору, клюёт и иногда хлопает крыльями."""
+
+    def __init__(self, parent, pos, rng, area):
+        self.e = M.E(_chicken_mesh(rng.choice(["#f8f5ee", "#f8f5ee", "#b45309", "#fde68a"])), parent=parent,
+                     pos=pos, scale=rng.uniform(0.8, 1.0))
+        self.e.rotation_y = rng.uniform(0, 360)
+        self.rng = rng
+        self.area = area
+        self.state = "idle"
+        self.t = rng.uniform(0.5, 2.0)
+        self.peck_t = 0.0
+        self.target = None
+
+    def update(self, dt):
+        self.t -= dt
+        e = self.e
+        if self.state == "walk" and self.target is not None:
+            dx, dz = self.target[0] - e.x, self.target[1] - e.z
+            d = math.hypot(dx, dz)
+            want = math.degrees(math.atan2(dx, dz))
+            diff = (want - e.rotation_y + 180) % 360 - 180
+            e.rotation_y += D.clamp(diff, -240 * dt, 240 * dt)
+            if abs(diff) < 40:
+                step = min(d, 0.9 * dt)
+                e.x += math.sin(math.radians(e.rotation_y)) * step
+                e.z += math.cos(math.radians(e.rotation_y)) * step
+            e.rotation_x = 0
+            e.y = abs(math.sin(time.time() * 14)) * 0.03
+            if d < 0.1 or self.t <= 0:
+                self.state, self.t = "idle", self.rng.uniform(0.4, 1.6)
+        elif self.state == "peck":
+            self.peck_t += dt
+            k = math.sin(min(1.0, self.peck_t / 0.5) * math.pi * 3)
+            e.rotation_x = max(0.0, k) * 38
+            if self.peck_t >= 0.5:
+                self.state, self.t = "idle", self.rng.uniform(0.3, 1.2)
+                e.rotation_x = 0
+        else:
+            e.y = 0
+            if self.t <= 0:
+                r = self.rng.random()
+                if r < 0.45:
+                    self.state, self.peck_t = "peck", 0.0
+                else:
+                    x0, z0, x1, z1 = self.area
+                    self.target = (self.rng.uniform(x0, x1), self.rng.uniform(z0, z1))
+                    self.state, self.t = "walk", 6.0
+
+
+def build_farm(parent):
+    """Ферма: небо, луг, сенная площадка под гнездом, амбар, мельница, силос, заборы,
+    деревья, тюки сена, грядки, облака + курицы и корова. Статика — одним мешем."""
+    rng = random.Random(4242)
+    root = Entity(parent=parent, y=-0.75)
+    sky = M.build_sky(parent, top="#3b8fd9", bottom="#d8edf8", horizon="#eef7fc", radius=400)
+    mb = M.MeshBuilder()
+    # земля и площадка
+    mb.add("disc", (0, 0, 0), (360, 1, 360), color="#6aa83f")
+    for _ in range(60):
+        x, z = rng.uniform(-90, 90), rng.uniform(-110, 20)
+        s = rng.uniform(4, 14)
+        mb.add("disc", (x, 0.01, z), (s, 1, s * rng.uniform(0.5, 1.0)),
+               color=rng.choice(["#5d9a35", "#78b548", "#629f3a", "#83bd52"]))
+    mb.add("disc", (0, 0.02, 0), (9.5, 1, 9.5), color="#9c7a4c")
+    mb.add("disc", (0, 0.03, 0), (8.0, 1, 8.0), color="#b08b57")
+    mb.add("box", (1.5, 0.03, -14), (2.6, 0.02, 20), (0, -12, 0), color="#a8865a")
+    mb.add("cyl12", (0, 0, 0), (3.4, 0.58, 3.4), color="#d6b04a")
+    mb.add("cyl12", (0, 0.58, 0), (3.1, 0.06, 3.1), color="#e5c463")
+    for i in range(70):
+        a = rng.uniform(0, math.tau)
+        r = rng.uniform(0.2, 1.65)
+        p = np.array([math.cos(a) * r, 0.62, math.sin(a) * r])
+        d = np.array([rng.uniform(-1, 1), rng.uniform(-0.1, 0.25), rng.uniform(-1, 1)])
+        d /= max(np.linalg.norm(d), 1e-3)
+        mb.add_segment(p, p + d * rng.uniform(0.25, 0.5), 0.025, rng.choice(["#f0d27a", "#d9b44a", "#c99a33"]))
+    for i in range(24):
+        a = i / 24 * math.tau
+        p = np.array([math.cos(a) * 1.72, rng.uniform(0.1, 0.5), math.sin(a) * 1.72])
+        d = np.array([math.cos(a), rng.uniform(-0.5, 0.2), math.sin(a)])
+        mb.add_segment(p, p + d * rng.uniform(0.2, 0.4), 0.03, "#c99a33")
+    # амбар
+    bx, bz = 7.5, -25.0          # камера смотрит в −z: +x на экране слева
+    mb.add("box", (bx, 3.0, bz), (9.0, 6.0, 8.0), color="#b91c1c")
+    mb.add("wedge", (bx, 6.0, bz), (9.6, 3.4, 8.6), color="#57534e")
+    mb.add("box", (bx, 6.05, bz + 4.05), (9.2, 0.25, 0.12), color="#f5f5f4")
+    for sx in (-1, 1):
+        mb.add("box", (bx + sx * 4.5, 3.0, bz + 4.02), (0.28, 6.0, 0.1), color="#f5f5f4")
+    mb.add("box", (bx, 2.0, bz + 4.04), (3.6, 4.0, 0.08), color="#7f1d1d")
+    for a_, b_ in (((bx - 1.8, 0.05), (bx + 1.8, 4.0)), ((bx - 1.8, 4.0), (bx + 1.8, 0.05))):
+        mb.add_segment(np.array([a_[0], a_[1], bz + 4.1]), np.array([b_[0], b_[1], bz + 4.1]), 0.2, "#f5f5f4")
+    for yy in (0.05, 2.0, 4.0):
+        mb.add("box", (bx, yy, bz + 4.1), (3.8, 0.2, 0.06), color="#f5f5f4")
+    mb.add("box", (bx, 7.2, bz + 4.05), (1.4, 1.2, 0.08), color="#1c1917")
+    mb.add("box", (bx, 7.2, bz + 4.1), (1.6, 0.12, 0.06), color="#f5f5f4")
+    # силос
+    sx_, sz_ = 15.0, -27.0
+    mb.add("cyl12", (sx_, 0, sz_), (3.6, 9.5, 3.6), color="#94a3b8")
+    for k in range(5):
+        mb.add("cyl12", (sx_, 1.6 + k * 1.8, sz_), (3.68, 0.14, 3.68), color="#64748b")
+    mb.add("hemi", (sx_, 9.5, sz_), (3.6, 2.4, 3.6), color="#cbd5e1")
+    # мельница (лопасти — отдельной сущностью)
+    wx, wz = -8.0, -27.0
+    mb.add("taper", (wx, 0, wz), (3.6, 9.0, 3.6), (0, 30, 0), color="#e7e5e4")
+    mb.add("cone8", (wx, 9.0, wz), (3.0, 2.2, 3.0), color="#7c2d12")
+    mb.add("box", (wx, 1.0, wz + 1.53), (1.0, 2.0, 0.1), color="#7c2d12")
+    for yy, zz in ((4.0, 1.34), (6.5, 1.18)):
+        mb.add("box", (wx, yy, wz + zz), (0.7, 0.7, 0.1), color="#1e3a5f")
+    mb.add("cyl8", (wx, 8.6, wz + 0.9), (0.4, 1.2, 0.4), (90, 0, 0), color="#57534e")
+    # заборы вокруг двора
+    for pts in (((-12, 1), (-11, -11), (-19, -31)), ((12, 1), (11, -12), (20, -33)), ((-4, -32), (2, -32))):
+        for a_, b_ in zip(pts, pts[1:]):
+            M.deco_fence(mb, (a_[0], 0, a_[1]), (b_[0], 0, b_[1]), h=1.2, color="#8b5a2b")
+    # тюки сена
+    for (x, z, ry) in ((5.2, -8.5, 20), (4.0, -10.2, -10), (-5.0, -9.0, 70), (-6.2, -11.4, 30), (6.2, -10.0, 80)):
+        mb.add("cyl12", (x, 0.75, z), (1.5, 1.4, 1.5), (0, ry, 90), color="#e2b84f")
+        mb.add("disc", (x, 0.75, z), (1.2, 1, 1.2), (0, ry, 90), color="#c99a33")
+    mb.add("box", (4.6, 1.7, -9.3), (1.6, 0.9, 1.0), (0, 15, 0), color="#e2b84f")
+    # грядки и поле
+    for i in range(9):
+        z = -34 - i * 2.4
+        mb.add("box", (-26 + rng.uniform(-1, 1), 0.15, z), (26, 0.3, 1.1), color="#6b4423")
+        for j in range(14):
+            mb.add("sphere", (-38 + j * 1.8 + rng.uniform(-0.3, 0.3), 0.45, z), (0.7, 0.6, 0.7),
+                   color=rng.choice(["#4d7c0f", "#65a30d", "#3f6212"]))
+    for i in range(8):
+        z = -36 - i * 2.2
+        mb.add("box", (26, 0.35, z), (24, 0.7, 1.4), color=rng.choice(["#eab308", "#facc15", "#ca8a04"]))
+    # деревья и холмы
+    for _ in range(26):
+        a = rng.uniform(math.pi * 1.05, math.pi * 1.95)
+        r = rng.uniform(32, 75)
+        x, z = math.cos(a) * r, math.sin(a) * r
+        M.deco_tree(mb, x, 0, z, rng.uniform(5, 9), color=rng.choice(["#4d7c0f", "#3f6212", "#65a30d"]), rng=rng)
+    for (x, z) in ((-14, -6), (15, -5), (-19, -14), (21, -17), (-11, -20)):
+        M.deco_tree(mb, x, 0, z, rng.uniform(5.5, 7.5), color="#4d7c0f", rng=rng)
+    for _ in range(9):
+        x = rng.uniform(-160, 160)
+        mb.add("hemi", (x, -2, -150 - rng.uniform(0, 40)), (rng.uniform(60, 120), rng.uniform(18, 34), 60),
+               color=rng.choice(["#5b8f3a", "#6e9f46", "#4f7f31"]))
+    # кормушка и вода
+    mb.add("box", (-2.7, 0.35, -3.6), (1.6, 0.3, 0.6), (0, -25, 0), color="#8b5a2b")
+    mb.add("box", (-2.7, 0.52, -3.6), (1.4, 0.06, 0.42), (0, -25, 0), color="#fbbf24")
+    mb.add("cyl12", (3.2, 0, -3.2), (1.0, 0.45, 1.0), color="#94a3b8")
+    mb.add("disc", (3.2, 0.42, -3.2), (0.86, 1, 0.86), color="#60a5fa")
+    static = M.E(mb.build(), parent=root)
+    # облака (без тумана)
+    cb = M.MeshBuilder()
+    for _ in range(14):
+        a = rng.uniform(math.pi * 1.0, math.pi * 2.0)
+        r = rng.uniform(160, 260)
+        cx, cz, cy = math.cos(a) * r, math.sin(a) * r, rng.uniform(55, 110)
+        for k in range(rng.randint(3, 6)):
+            s = rng.uniform(14, 26)
+            cb.add("sphere", (cx + rng.uniform(-18, 18), cy + rng.uniform(-3, 4), cz + rng.uniform(-6, 6)),
+                   (s * 1.6, s * 0.7, s), color="#ffffff")
+    clouds = M.E(cb.build(), parent=root, emissive=0.85, fog=False)
+    # лопасти мельницы
+    blades_mb = M.MeshBuilder()
+    for k in range(4):
+        ang = k * 90
+        blades_mb.add("box", (0, 0, 0), (0.18, 9.4, 0.12), (0, 0, ang), color="#57534e")
+    for k in range(4):
+        a = math.radians(k * 90)
+        for j in range(4):
+            r = 1.2 + j * 0.85
+            cx, cy = -math.sin(a) * r, math.cos(a) * r
+            blades_mb.add("box", (cx + math.cos(a) * 0.45, cy + math.sin(a) * 0.45, 0), (0.95, 0.06, 0.04),
+                          (0, 0, k * 90), color="#e7e5e4")
+        blades_mb.add("box", (-math.sin(a) * 2.7 + math.cos(a) * 0.45, math.cos(a) * 2.7 + math.sin(a) * 0.45, 0.03),
+                      (0.85, 3.4, 0.02), (0, 0, k * 90), color="#f5f5f4")
+    blades_mb.add("sphere", (0, 0, 0), (0.6, 0.6, 0.6), color="#44403c")
+    blades = M.E(blades_mb.build(), parent=root, pos=(wx, 8.6, wz + 2.05))
+    # курицы и корова
+    chickens = [FarmAnimal(root, (rng.uniform(-3.5, 3.5), 0, rng.uniform(-6.0, -2.8)), rng, (-4.0, -6.5, 4.0, -2.4))
+                for _ in range(6)]
+    cb_, ch_, ct_ = _cow_parts()
+    cow = M.E(cb_, parent=root, pos=(-3.6, 0, -11.5), rot=(0, 120, 0))
+    cow_head = M.E(ch_, parent=cow, pos=(0, 1.5, 1.05))
+    cow_tail = M.E(ct_, parent=cow, pos=(0, 1.6, -1.05))
+    for e in (static, clouds, blades, cow):
+        e.setTwoSided(True)
+    root.sky = sky
+    root.blades = blades
+    root.chickens = chickens
+    root.cow, root.cow_head, root.cow_tail = cow, cow_head, cow_tail
+    root.cow_t = 0.0
+    return root
+
+
+def update_farm(farm, dt):
+    farm.blades.rotation_z += 24 * dt
+    for c in farm.chickens:
+        c.update(dt)
+    farm.cow_t += dt
+    t = farm.cow_t
+    # корова: щиплет траву, поднимает голову, машет хвостом
+    graze = 0.5 + 0.5 * math.sin(t * 0.35)
+    farm.cow_head.rotation_x = 10 + graze * 42 + math.sin(t * 5.0) * 3 * graze
+    farm.cow_head.rotation_y = math.sin(t * 0.5) * 12 * (1 - graze)
+    farm.cow_tail.rotation_z = math.sin(t * 2.6) * 22
+    farm.cow_tail.rotation_x = 12 + math.sin(t * 1.3) * 6
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 #  3D-СЦЕНА МЕНЮ / АНГАРА / МАГАЗИНА
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -73,7 +328,9 @@ class Stage:
             rb.add("ring_thin", (0, -0.74, 0), (r, 1, r), color="#1e3a5f")
         self.rings = M.E(rb.build(), parent=self.root, emissive=1.0, alpha=0.55)
         self.podium = M.build_podium(self.root, 1.7)
-        self.fx = M.Effects(0.7, parent=self.root)
+        q = game.quality()
+        self.fx = M.Effects(q["particles"], parent=self.root)
+        self.bird_fx = q["bird_fx"]
         self.bird = None
         self.bird_key = None
         self.old = []
@@ -96,6 +353,7 @@ class Stage:
         self.mode = "bird"          # bird / nest
         self.nest = None
         self.egg = None
+        self.farm = None
         self.hatch_bird = None
         self.cam_pos = Vec3(0, 2, 8)
 
@@ -107,9 +365,17 @@ class Stage:
         camera.rotation_z = 0
         camera.fov = 60
         camera.clip_plane_far = 1500
+        if self.mode == "nest":
+            self._farm_light()
+            return
         M.set_lighting(sun_dir=(0.45, -0.85, 0.55), sun_col="#fff4e6", amb_col="#5a6a90", fog_col="#070912",
                        fog_density=0.010, sun_power=1.0, amb_power=1.0)
         window.color = M.col("#070912")
+
+    def _farm_light(self):
+        M.set_lighting(sun_dir=(0.35, -0.8, -0.45), sun_col="#fff2d6", amb_col="#9fb6cf", fog_col="#d8eaf5",
+                       fog_density=0.0045, sun_power=1.05, amb_power=0.95)
+        window.color = M.col("#d8eaf5")
 
     def deactivate(self):
         self.root.enabled = False
@@ -125,6 +391,35 @@ class Stage:
         except Exception:
             pass
 
+    # ── настройки / окно ─────────────────────────────────────────────────
+    def apply_quality(self):
+        q = self.game.quality()
+        self.fx.quality = q["particles"]
+        if q["bird_fx"] != self.bird_fx:
+            self.bird_fx = q["bird_fx"]
+            if self.bird is not None and self.bird_key is not None:
+                key = self.bird_key
+                self.bird_key = None
+                destroy(self.bird)
+                self.bird = None
+                self.set_bird(*key, instant=True)
+
+    def relayout(self):
+        """Пропорции окна поменялись — пересчитать дистанцию камеры до птицы."""
+        if self.bird is not None and self.mode == "bird":
+            self._frame(self.bird, self.target_scale, instant=True)
+
+    def _frame(self, b, scale, instant=False):
+        h = b.height * scale
+        r = b.radius * scale
+        self.cy_t = h * 0.52
+        hf = math.radians(camera.fov)
+        vf = 2 * math.atan(math.tan(hf / 2) / max(ar(), 0.1))
+        extent = max(h * 0.62, r * 1.05, 0.7)
+        self.dist_t = extent / math.tan(vf / 2) * 1.45
+        if instant:
+            self.cy, self.dist = self.cy_t, self.dist_t
+
     # ── птица ────────────────────────────────────────────────────────────
     def set_bird(self, bird_id, skin=0, evolved=False, instant=False, statue=False):
         key = (bird_id, skin, evolved)
@@ -134,8 +429,7 @@ class Stage:
         if self.bird is not None:
             self.old.append([self.bird, 0.0])
         self.bird_key = key
-        b = M.BirdModel(bird_id, skin, evolved, parent=self.root,
-                        particles=self.game.quality()["particles"] > 0.3)
+        b = M.BirdModel(bird_id, skin, evolved, parent=self.root, particles=self.bird_fx)
         b.scale = 1.15 * D.get_bird(bird_id).get("size", 1.0)
         self.target_scale = b.scale_x
         b.rotation_y = 0
@@ -144,15 +438,7 @@ class Stage:
         if not instant:
             b.scale = 0.001
             self.fx.burst(Vec3(0, 0.6, 0), UI["cyan"], 14, 4, 0.6, 0.12, gravity=1)
-        h = b.height * self.target_scale
-        r = b.radius * self.target_scale
-        self.cy_t = h * 0.52
-        hf = math.radians(camera.fov)
-        vf = 2 * math.atan(math.tan(hf / 2) / max(ar(), 0.1))
-        extent = max(h * 0.62, r * 1.05, 0.7)
-        self.dist_t = extent / math.tan(vf / 2) * 1.45
-        if instant:
-            self.cy, self.dist = self.cy_t, self.dist_t
+        self._frame(b, self.target_scale, instant)
 
     def clear_bird(self):
         if self.bird is not None:
@@ -160,7 +446,7 @@ class Stage:
         self.bird = None
         self.bird_key = None
 
-    # ── гнездо для магазина ──────────────────────────────────────────────
+    # ── гнездо на ферме для магазина ─────────────────────────────────────
     def show_nest(self, on=True):
         if on:
             self.mode = "nest"
@@ -169,17 +455,29 @@ class Stage:
                 M.build_nest(self.nest)
                 self.egg = M.EggModel(parent=self.nest, y=0.25)
                 self.egg.scale = 1.0
+            if self.farm is None:
+                self.farm = build_farm(self.root)
+            self.farm.enabled = True
+            self.farm.sky.enabled = True
+            self.sky.enabled = self.floor.enabled = self.rings.enabled = False
             self.nest.enabled = True
             self.nest.position = (0, 0, 0)
             self.podium.enabled = False
             self.clear_bird()
             self.cy_t = 1.0
             self.dist_t = 5.6
+            self.yaw, self.pitch = 0.0, 11.0
+            self._farm_light()
         else:
             self.mode = "bird"
             if self.nest is not None:
                 self.nest.enabled = False
+            if self.farm is not None:
+                self.farm.enabled = False
+                self.farm.sky.enabled = False
+            self.sky.enabled = self.floor.enabled = self.rings.enabled = True
             self.podium.enabled = True
+            self.yaw, self.pitch = 22.0, 10.0
 
     def update(self, dt):
         if not self.root.enabled:
@@ -228,19 +526,27 @@ class Stage:
         target = Vec3(0, self.cy, 0)
         camera.position = target + d * self.dist
         camera.lookAt(target, Vec3(0, 1, 0))
-        # подиум: пульс кольца
         t = time.time()
-        if self.podium.enabled:
-            self.podium.rim.set_shader_input("emissive", 0.7 + 0.3 * math.sin(t * 2.0))
-        # летающие пылинки
-        self.mote_t += dt * 6
-        while self.mote_t >= 1:
-            self.mote_t -= 1
-            a = random.uniform(0, math.tau)
-            rr = random.uniform(1.5, 7)
-            self.fx.mote(Vec3(math.cos(a) * rr, random.uniform(-0.5, 0.5), math.sin(a) * rr),
-                         random.choice([UI["cyan"], "#3b82f6", "#a78bfa"]), 0.05, 5.0,
-                         (0, random.uniform(0.15, 0.4), 0), 0.8)
+        if self.mode == "nest" and self.farm is not None:
+            update_farm(self.farm, dt)
+            # пыльца и пух над двором
+            self.mote_t += dt * 3 * max(0.2, self.fx.q)
+            while self.mote_t >= 1:
+                self.mote_t -= 1
+                self.fx.mote(Vec3(random.uniform(-6, 6), random.uniform(0.0, 2.5), random.uniform(-7, 2)),
+                             random.choice(["#fff7c2", "#fde68a", "#ffffff"]), 0.035, 6.0,
+                             (random.uniform(-0.15, 0.15), random.uniform(0.05, 0.2), 0), 0.7)
+        else:
+            if self.podium.enabled:
+                self.podium.rim.set_shader_input("emissive", 0.7 + 0.3 * math.sin(t * 2.0))
+            self.mote_t += dt * 6 * max(0.2, self.fx.q)
+            while self.mote_t >= 1:
+                self.mote_t -= 1
+                a = random.uniform(0, math.tau)
+                rr = random.uniform(1.5, 7)
+                self.fx.mote(Vec3(math.cos(a) * rr, random.uniform(-0.5, 0.5), math.sin(a) * rr),
+                             random.choice([UI["cyan"], "#3b82f6", "#a78bfa"]), 0.05, 5.0,
+                             (0, random.uniform(0.15, 0.4), 0), 0.8)
         self.fx.step(dt)
 
     def input(self, key):
@@ -403,7 +709,7 @@ class Logo(Entity):
         w = M.text_width(self.t1)
         self.t2 = M.label("3", self, (-0.24 + w + 0.012, 0.004), 4.2, UI["cyan"], origin=(-0.5, 0), bold=True)
         w2 = M.text_width(self.t2)
-        self.badge = M.Chip("v3.8", self, (-0.24 + w + w2 + 0.03, 0.03), UI["magenta"], "#ffffff", h=0.03, scale=0.75)
+        self.badge = M.Chip(D.VERSION_FULL, self, (-0.24 + w + w2 + 0.03, 0.03), UI["magenta"], "#ffffff", h=0.03, scale=0.75)
         self.sub = M.label("ПЕРНАТЫЕ ВОЙНЫ МАГИСТРАЛЬСКА", self, (-0.24, -0.052), 0.82, UI["text_dim"], origin=(-0.5, 0))
         self.hit = Entity(parent=self, model="quad", scale=(w + w2 + 0.1, 0.13), x=-0.24 + (w + w2) / 2 + 0.02,
                           color=M.col("#000000", 0.0), collider="box", z=0.01)
@@ -510,26 +816,42 @@ class BirdCard(Entity):
 
 class LoadingScreen:
     def __init__(self, title="ЗАГРУЗКА", tip=None, subtitle=""):
+        self.title, self.subtitle = title, subtitle
+        self.tip = tip or random.choice(D.LOADING_TIPS)
+        self.value = 0.0
+        self.text = ""
+        self.root = None
+        self._build()
+
+    def _build(self):
+        if self.root is not None:
+            destroy(self.root)
         self.root = Entity(parent=camera.ui, z=-0.95)
         fullscreen_rect(self.root, UI["bg"], 1.0, z=0.05, collider=True)
         a = ar()
+        rng = random.Random(7)
         for i in range(14):
-            M.ui_rect(self.root, (random.uniform(-a / 2, a / 2), random.uniform(-0.5, 0.5)),
-                      (random.uniform(0.002, 0.004), random.uniform(0.002, 0.004)), UI["cyan"], 0.4, z=0.04)
+            M.ui_rect(self.root, (rng.uniform(-a / 2, a / 2), rng.uniform(-0.5, 0.5)),
+                      (rng.uniform(0.002, 0.004), rng.uniform(0.002, 0.004)), UI["cyan"], 0.4, z=0.04)
         Logo(self.root, (-0.27, 0.12), 1.0)
-        M.label(title, self.root, (0, -0.06), 1.1, UI["cyan"], origin=(0, 0.5), bold=True)
-        self.bar = M.Bar(self.root, (0, -0.12), (0.6, 0.016), UI["cyan"], radius=0.008, border=UI["border"], value=0)
+        M.label(self.title, self.root, (0, -0.06), 1.1, UI["cyan"], origin=(0, 0.5), bold=True)
+        self.bar = M.Bar(self.root, (0, -0.12), (0.6, 0.016), UI["cyan"], radius=0.008, border=UI["border"],
+                         value=self.value)
         self.step = M.label("", self.root, (0, -0.15), 0.8, UI["text_dim"], origin=(0, 0.5))
-        tip = tip or random.choice(D.LOADING_TIPS)
-        M.label("Совет: " + tip, self.root, (0, -0.33), 0.85, UI["text_mute"], origin=(0, 0.5))
-        if subtitle:
-            M.label(subtitle, self.root, (0, -0.21), 0.85, UI["text"], origin=(0, 0.5))
-        self.value = 0.0
+        M.label("Совет: " + self.tip, self.root, (0, -0.33), 0.85, UI["text_mute"], origin=(0, 0.5))
+        if self.subtitle:
+            M.label(self.subtitle, self.root, (0, -0.21), 0.85, UI["text"], origin=(0, 0.5))
+        if self.text:
+            M.set_text(self.step, f"{self.text} · {int(self.value * 100)}%")
+
+    def relayout(self):
+        self._build()
 
     def set(self, frac, text=""):
         self.value = max(self.value, D.clamp(frac, 0, 1))
         self.bar.set(self.value)
         if text:
+            self.text = text
             M.set_text(self.step, f"{text} · {int(self.value * 100)}%")
 
     def destroy(self):
@@ -556,7 +878,7 @@ class MenuScreen:
         lx = -a / 2 + 0.33
         self.logo = Logo(self.root, (lx - 0.06, 0.34), 1.0, on_gesture=game.open_admin)
         M.Btn("ИГРАТЬ", self.root, (lx, 0.16), (0.5, 0.095), color="#0b3b4a", accent=UI["cyan"], bold=True,
-              text_scale=1.7, on_click=lambda: game.goto("select"))
+              text_scale=1.7, on_click=lambda: game.goto("play"))
         ready = s.upgrade_ready(s.selected)
         M.Btn("АНГАР" + ("  (!)" if ready else ""), self.root, (lx, 0.055), (0.5, 0.065), on_click=lambda: game.goto("hangar"),
               text_scale=1.05)
@@ -572,7 +894,10 @@ class MenuScreen:
         for i, (ver, txt) in enumerate(D.NEWS[:3]):
             y = 0.055 - i * 0.05
             M.Chip(ver, news, (-0.235, y - 0.008), UI["violet"], "#0b1222", h=0.022, scale=0.55)
-            M.label(wrap(txt, 50), news, (-0.18, y), 0.58, UI["text_dim"])
+            lines = wrap(txt, 46).split("\n")
+            if len(lines) > 2:
+                lines = [lines[0], lines[1].rstrip(".,;:") + "…"]
+            M.label("\n".join(lines), news, (-0.18, y), 0.58, UI["text_dim"])
         # статистика
         stt = s.stats
         sp = M.Panel(self.root, (a / 2 - 0.3, 0.37), (0.54, 0.13), alpha=0.82)
@@ -596,12 +921,39 @@ class MenuScreen:
                 origin=(-0.5, 0))
         M.Btn("СМЕНИТЬ", chip, (0.19, -0.035), (0.12, 0.04), on_click=lambda: game.goto("hangar"), text_scale=0.7)
         # подвал
-        M.label("BIRD GAME 3 v3.8 · процедурные модели, текстуры и звук · прогресс: save.json · P/ESC — пауза в бою",
-                self.root, (0, -0.48), 0.62, UI["text_mute"], origin=(0, 0))
+        M.label(f"{D.GAME_TITLE} {D.VERSION_FULL} · процедурные модели, текстуры и звук · прогресс: save.json · "
+                f"P/ESC — пауза в бою", self.root, (0, -0.48), 0.62, UI["text_mute"], origin=(0, 0))
+        # статус Hyper Bird и звание
+        hp = M.Panel(self.root, (a / 2 - 0.3, 0.215), (0.54, 0.12), alpha=0.82,
+                     border=D.HYPER["color"] if s.hyper_active() else None)
+        M.label(D.HYPER["name"].upper(), hp, (-0.255, 0.045), 0.75, D.HYPER["color"], bold=True)
+        self.hyper_lbl = M.label("", hp, (-0.255, 0.008), 0.72, UI["text"])
+        pr = s.rank_state("premier")
+        name, c, _ = D.elo_info(pr)
+        M.label("ПРЕМЬЕР", hp, (0.06, 0.045), 0.62, UI["text_dim"], bold=True)
+        M.label(name, hp, (0.06, 0.012), 1.05, c, bold=True)
+        cr = s.rank_state("comp")
+        rn, rc, _ = D.rank_info(cr)
+        M.label("ЗВАНИЕ", hp, (-0.255, -0.03), 0.62, UI["text_dim"], bold=True)
+        M.label(rn, hp, (-0.16, -0.03), 0.7, rc, bold=True)
+        self._hyper_t = 0.0
+        self._tick_hyper()
         self.top = None
 
+    def _tick_hyper(self):
+        s = self.game.save
+        if s.hyper_active():
+            M.set_text(self.hyper_lbl, f"Активен · осталось {D.fmt_hms(s.hyper_left())}")
+            self.hyper_lbl.color = M.col(UI["green"])
+        else:
+            M.set_text(self.hyper_lbl, f"Не активен · {D.fmt_int(D.HYPER['price'])} перьев / час")
+            self.hyper_lbl.color = M.col(UI["text_dim"])
+
     def update(self, dt):
-        pass
+        self._hyper_t += dt
+        if self._hyper_t >= 1.0:
+            self._hyper_t = 0.0
+            self._tick_hyper()
 
     def input(self, key):
         pass
@@ -665,6 +1017,28 @@ class HangarScreen:
             self.tabs[k] = b
         self._refresh_all()
         if open_upgrade:
+            self.open_upgrade()
+
+    # ── состояние для пересборки при смене размера окна ─────────────────
+    def get_state(self):
+        return {"cur": self.cur, "filter": self.filter, "only_mine": self.only_mine, "sort_i": self.sort_i,
+                "query": self.search.value, "page": self.page, "tab": self.tab, "expanded": self.expanded,
+                "upgrade": self.upgrade is not None}
+
+    def set_state(self, st):
+        self.cur = st["cur"]
+        self.filter = st["filter"]
+        self.seg.set(self.filter, notify=False)
+        self.only_mine = st["only_mine"]
+        self.sort_i = st["sort_i"]
+        self.query = self.search.value = st["query"]
+        self.page = st["page"]
+        self.tab = st["tab"]
+        self.expanded = st.get("expanded")
+        if not st["upgrade"]:
+            self.close_upgrade()
+        self._refresh_all()
+        if st["upgrade"] and self.upgrade is None:
             self.open_upgrade()
 
     # ── данные ───────────────────────────────────────────────────────────
@@ -1142,9 +1516,25 @@ class ShopScreen:
         game.stage.egg.enabled = True
         game.stage.egg.y = 0.25
         game.audio.play_music("shop")
+        # мягкое затемнение снизу и по краям — текст читается на светлой ферме
+        a = ar()
+        Entity(parent=self.root, model=M.gradient_mesh(max(a * 1.02, 4.0), 0.3, (0.03, 0.05, 0.09, 0.72),
+                                                      (0.03, 0.05, 0.09, 0.0), horizontal=False),
+               y=-0.35, z=0.06)
         self.top = TopBar(game, self.root, "МАГАЗИН", back=lambda: game.goto("menu"))
         self.ui = Entity(parent=self.root)
         self._build()
+
+    def get_state(self):
+        return {"sel_egg": self.sel_egg}
+
+    def set_state(self, st):
+        eid = st.get("sel_egg", "common")
+        if eid in D.EGGS and eid != self.sel_egg:
+            self._select(eid)
+
+    def busy(self):
+        return self.hatch is not None
 
     def _build(self):
         destroy(self.ui)
@@ -1492,134 +1882,646 @@ class HatchCinematic:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  ВЫБОР БОЯ
+#  ПОСТЕРЫ КАРТ (процедурно, PIL)
 # ═══════════════════════════════════════════════════════════════════════════
 
-class SelectScreen:
-    def __init__(self, game):
+_POSTERS = {}
+
+
+def _rgb(h):
+    return tuple(int(round(v * 255)) for v in D.hex_to_rgb(h))
+
+
+def _mix(c1, c2, k):
+    a, b = _rgb(c1), _rgb(c2)
+    return tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3))
+
+
+def _shade(c, k):
+    return _rgb(D.shade(c, k))
+
+
+def map_poster(map_id, W=176, H=352):
+    """Вертикальный постер карты: небо, силуэты, земля — по теме карты."""
+    if map_id in _POSTERS:
+        return _POSTERS[map_id]
+    from PIL import Image, ImageDraw, ImageFilter
+    m = D.MAPS[map_id]
+    rng = random.Random(hash(map_id) & 0xffff)
+    img = Image.new("RGB", (W, H))
+    dr = ImageDraw.Draw(img)
+    hy = int(H * 0.6)
+    for y in range(hy + 1):
+        dr.line([(0, y), (W, y)], fill=_mix(m["sky_top"], m["sky_bottom"], (y / hy) ** 1.2))
+    g0 = m["ground"]
+    for y in range(hy, H):
+        dr.line([(0, y), (W, y)], fill=_mix(D.shade(g0, 0.05), D.shade(g0, -0.35), (y - hy) / (H - hy)))
+    t = m.get("time", "day")
+    if t == "night":
+        for _ in range(70):
+            x, y = rng.randint(0, W), rng.randint(0, hy - 40)
+            dr.point((x, y), fill=(255, 255, 255))
+        dr.ellipse([W * 0.55, 40, W * 0.55 + 62, 102], fill=(236, 240, 255))
+        dr.ellipse([W * 0.55 + 14, 48, W * 0.55 + 70, 104], fill=_mix(m["sky_top"], m["sky_bottom"], 0.15))
+    elif t in ("day", "sunset"):
+        sx, sy = (W * 0.72, hy - 70) if t == "sunset" else (W * 0.25, 60)
+        for r_, a_ in ((46, 0.15), (30, 0.3), (18, 1.0)):
+            c = _mix(m["sky_bottom"], "#fff7d6", a_)
+            dr.ellipse([sx - r_, sy - r_, sx + r_, sy + r_], fill=c)
+    sil = _shade(m["sky_bottom"], -0.55)
+    sil2 = _shade(m["sky_bottom"], -0.35)
+    pal = m.get("palette", ["#64748b"])
+    if map_id == "city":
+        x = -6
+        while x < W:
+            w = rng.randint(18, 34)
+            h = rng.randint(60, 190)
+            c = _shade(rng.choice(pal), -0.45)
+            dr.rectangle([x, hy - h, x + w, hy], fill=c)
+            for wy in range(hy - h + 8, hy - 6, 10):
+                for wx in range(x + 4, x + w - 4, 7):
+                    if rng.random() < 0.45:
+                        dr.rectangle([wx, wy, wx + 3, wy + 4], fill=(253, 230, 138))
+            x += w + rng.randint(1, 4)
+        dr.polygon([(W * 0.5 - 6, hy), (W * 0.5 + 6, hy), (W * 0.5 + 3, hy - 60), (W * 0.5 - 3, hy - 60)],
+                   fill=(214, 170, 60))
+        dr.ellipse([W * 0.5 - 14, hy - 82, W * 0.5 + 14, hy - 56], fill=(234, 190, 70))
+    elif map_id in ("canyon",):
+        for i in range(5):
+            cx = rng.randint(-20, W + 20)
+            w = rng.randint(40, 90)
+            h = rng.randint(40, 120)
+            dr.polygon([(cx - w, hy), (cx - w * 0.7, hy - h), (cx + w * 0.7, hy - h), (cx + w, hy)],
+                       fill=_shade(rng.choice(pal), -0.15 - i * 0.05))
+            dr.rectangle([cx - w * 0.7, hy - h, cx + w * 0.7, hy - h + 4], fill=_shade(pal[0], 0.15))
+        for px in (30, 140):
+            dr.line([(px, hy + 20), (px + 6, hy - 50)], fill=(110, 80, 40), width=4)
+            for a in range(6):
+                ang = a / 6 * math.tau
+                dr.line([(px + 6, hy - 50), (px + 6 + math.cos(ang) * 26, hy - 50 + math.sin(ang) * 10 + 8)],
+                        fill=(46, 120, 50), width=5)
+    elif map_id == "night":
+        for i in range(16):
+            x = rng.randint(-10, W + 10)
+            h = rng.randint(80, 200)
+            w = h * 0.34
+            dr.polygon([(x - w / 2, hy + 10), (x, hy - h), (x + w / 2, hy + 10)], fill=_shade("#14281f", -0.2 - rng.random() * 0.2))
+        for _ in range(26):
+            x, y = rng.randint(0, W), rng.randint(hy - 120, H - 20)
+            dr.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(190, 242, 100))
+        for x in (40, 120):
+            dr.rectangle([x - 2, hy + 30, x + 2, hy + 44], fill=(220, 220, 240))
+            dr.pieslice([x - 14, hy + 20, x + 14, hy + 44], 180, 360, fill=(217, 70, 239))
+    elif map_id == "depot":
+        for i in range(4):
+            y = hy + 18 + i * 26
+            dr.line([(0, y), (W, y - 6)], fill=(120, 113, 108), width=3)
+        for j, c in enumerate(("#1d4ed8", "#b91c1c", "#15803d")):
+            y = hy + 8 + j * 28
+            x = -20 + j * 30
+            dr.rectangle([x, y - 34, x + 120, y], fill=_rgb(c))
+            for wx in range(x + 8, x + 110, 16):
+                dr.rectangle([wx, y - 28, wx + 9, y - 18], fill=(250, 240, 190))
+        for x in (24, 92, 160):
+            dr.rectangle([x, hy - 110, x + 3, hy], fill=(60, 60, 70))
+            dr.ellipse([x - 5, hy - 118, x + 8, hy - 106], fill=(253, 230, 138))
+        dr.rectangle([W * 0.3, hy - 70, W * 0.95, hy], fill=_shade("#a8a29e", -0.3))
+        dr.polygon([(W * 0.28, hy - 70), (W * 0.62, hy - 100), (W * 0.97, hy - 70)], fill=_shade("#7c2d12", -0.2))
+    elif map_id == "lake":
+        dr.ellipse([-40, hy + 10, W + 40, H - 30], fill=_rgb("#7a9cb8"))
+        for _ in range(10):
+            y = rng.randint(hy + 20, H - 50)
+            x = rng.randint(0, W - 40)
+            dr.line([(x, y), (x + 30, y)], fill=(210, 225, 240), width=1)
+        for (x, h) in ((40, 170), (140, 150)):
+            dr.polygon([(x - 16, hy + 10), (x, hy - h), (x + 16, hy + 10)], outline=(40, 48, 60), width=3)
+            dr.line([(x - 26, hy - h + 22), (x + 26, hy - h + 22)], fill=(40, 48, 60), width=3)
+        dr.line([(14, hy - 148), (166, hy - 128)], fill=(30, 35, 45), width=1)
+        for i in range(10):
+            x = rng.randint(0, W)
+            dr.ellipse([x - 12, hy - 30, x + 12, hy + 6], fill=_shade("#3f5a3a", -0.2))
+    elif map_id == "mirage":
+        for (x, w, h) in ((10, 60, 70), (70, 50, 100), (120, 56, 60)):
+            dr.rectangle([x, hy - h, x + w, hy], fill=_shade("#d6b98c", -0.15))
+            for ax in range(x + 8, x + w - 10, 16):
+                dr.pieslice([ax, hy - 30, ax + 12, hy - 6], 180, 360, fill=_shade("#7c5c3a", -0.3))
+                dr.rectangle([ax, hy - 18, ax + 12, hy], fill=_shade("#7c5c3a", -0.3))
+        dr.pieslice([62, hy - 160, 128, hy - 80], 180, 360, fill=(56, 120, 160))
+        dr.rectangle([93, hy - 186, 97, hy - 150], fill=(214, 170, 60))
+        dr.line([(150, hy + 10), (156, hy - 60)], fill=(110, 80, 40), width=4)
+        for a in range(6):
+            ang = a / 6 * math.tau
+            dr.line([(156, hy - 60), (156 + math.cos(ang) * 24, hy - 60 + math.sin(ang) * 9 + 7)], fill=(46, 120, 50),
+                    width=5)
+    elif map_id == "pump":
+        for (x, w, h) in ((0, 50, 40), (130, 46, 50)):
+            dr.rectangle([x, hy - h, x + w, hy], fill=_shade("#9ca3af", -0.35))
+        cx = W / 2
+        for lx in (-22, 22):
+            dr.line([(cx + lx, hy), (cx + lx * 0.6, hy - 120)], fill=(70, 70, 80), width=4)
+        dr.line([(cx - 20, hy - 60), (cx + 20, hy - 90)], fill=(70, 70, 80), width=2)
+        dr.line([(cx + 20, hy - 60), (cx - 20, hy - 90)], fill=(70, 70, 80), width=2)
+        dr.rounded_rectangle([cx - 34, hy - 180, cx + 34, hy - 118], 10, fill=(96, 165, 250))
+        dr.polygon([(cx - 38, hy - 180), (cx, hy - 205), (cx + 38, hy - 180)], fill=(71, 85, 105))
+    elif map_id == "crossing":
+        dr.polygon([(W * 0.35, H), (W * 0.45, hy), (W * 0.58, hy), (W * 0.75, H)], fill=_rgb("#3b7a9a"))
+        dr.arc([W * 0.22, hy + 30, W * 0.82, hy + 130], 180, 360, fill=(168, 162, 158), width=10)
+        dr.rectangle([W * 0.2, hy + 70, W * 0.84, hy + 80], fill=(168, 162, 158))
+        for i in range(6):
+            x = W * 0.3 + i * 16
+            dr.line([(x, hy + 4), (x + 8, hy - 18)], fill=(71, 85, 105), width=2)
+        dr.rectangle([W * 0.28, hy + 2, W * 0.75, hy + 6], fill=(71, 85, 105))
+        for _ in range(12):
+            x = rng.randint(0, W)
+            dr.ellipse([x - 14, hy - 40, x + 14, hy - 6], fill=_shade("#4d7c0f", -0.2))
+    elif map_id == "heatline":
+        for (x, w, h) in ((-10, 60, 130), (60, 50, 160), (118, 70, 120)):
+            dr.rectangle([x, hy - h, x + w, hy], fill=_shade("#cbd5e1", -0.35))
+            for wy in range(hy - h + 8, hy - 8, 12):
+                for wx in range(x + 5, x + w - 5, 10):
+                    dr.rectangle([wx, wy, wx + 5, wy + 6], fill=(253, 230, 138) if rng.random() < 0.3 else (71, 85, 105))
+        dr.rectangle([140, hy - 210, 150, hy - 100], fill=(240, 240, 240))
+        for k in range(4):
+            dr.rectangle([140, hy - 210 + k * 28, 150, hy - 196 + k * 28], fill=(220, 38, 38))
+        for y in (hy + 22, hy + 34):
+            dr.line([(0, y), (W, y)], fill=(148, 163, 184), width=5)
+        dr.line([(70, hy + 22), (70, hy - 30), (110, hy - 30), (110, hy + 22)], fill=(148, 163, 184), width=5)
+        for _ in range(60):
+            x, y = rng.randint(0, W), rng.randint(0, H)
+            dr.ellipse([x - 1, y - 1, x + 1, y + 1], fill=(255, 255, 255))
+    else:
+        for i in range(6):
+            x = rng.randint(0, W)
+            dr.rectangle([x, hy - rng.randint(30, 120), x + 24, hy], fill=sil)
+    # дымка у горизонта и виньетка
+    haze = Image.new("RGB", (W, H), _rgb(m.get("fog", m["sky_bottom"])))
+    mask = Image.new("L", (W, H), 0)
+    md_ = ImageDraw.Draw(mask)
+    for y in range(H):
+        k = max(0.0, 1.0 - abs(y - hy) / 70.0) * 0.35
+        md_.line([(0, y), (W, y)], fill=int(255 * k))
+    img = Image.composite(haze, img, mask)
+    shade = Image.new("RGB", (W, H), (6, 9, 18))
+    vm = Image.new("L", (W, H), 0)
+    vd = ImageDraw.Draw(vm)
+    for y in range(H):
+        k = max(0.0, (y - H * 0.62) / (H * 0.38)) ** 1.3 * 0.92
+        vd.line([(0, y), (W, y)], fill=int(255 * k))
+    img = Image.composite(shade, img, vm).filter(ImageFilter.SMOOTH)
+    tex = Texture(img)
+    tex.filtering = True
+    _POSTERS[map_id] = tex
+    del sil2
+    return tex
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  ЭКРАН «ИГРАТЬ» (раскладка по мотивам меню подбора CS2)
+# ═══════════════════════════════════════════════════════════════════════════
+
+class PlayScreen:
+    """Категории сверху, под-режимы, слева — описание/статус/сложность/птица,
+    справа — вертикальные постеры карт с галочками, внизу справа — «В БОЙ».
+    Поиск матча → «МАТЧ НАЙДЕН» → принять (или автостарт)."""
+
+    def __init__(self, game, **kw):
         self.game = game
         s = game.save
         self.root = Entity(parent=camera.ui)
         game.stage.activate(orbit=False, offset=0.0)
-        st = s.bird(s.selected)
-        game.stage.set_bird(s.selected, st["skin"], st["evolved"])
         game.stage.deactivate()
         game.stage.root.enabled = True
         game.stage.offset_t = 0.0
         last = s.last
-        self.mode = last.get("mode", "br") if last.get("mode") in D.MODES else "br"
-        self.map = last.get("map")
+        self.cat = last.get("cat") if last.get("cat") in D.CATEGORY_BY_ID else "casual"
+        mode = last.get("mode")
+        cat_modes = D.CATEGORY_BY_ID[self.cat]["modes"]
+        self.mode = mode if mode in cat_modes else cat_modes[0]
         self.diff = last.get("difficulty", "normal") if last.get("difficulty") in D.DIFFICULTIES else "normal"
-        self._fix_map()
+        self.search = None          # None / {"t", "dur"} — идёт поиск
+        self.found = None           # всплывашка «Матч найден»
+        self._tick_t = 0.0
         game.audio.play_music("menu")
-        self.top = TopBar(game, self.root, "ВЫБОР БОЯ", back=lambda: game.goto("menu"))
-        fullscreen_rect(self.root, UI["bg"], 0.72, z=0.1)
+        fullscreen_rect(self.root, UI["bg"], 0.78, z=0.1)
+        self.top = TopBar(game, self.root, "ИГРАТЬ", back=self._back)
         self.ui = Entity(parent=self.root)
         self._build()
 
-    def _fix_map(self):
-        maps = D.maps_for_mode(self.mode)
-        if self.map not in maps:
-            self.map = maps[0]
+    # ── состояние для пересборки при смене размера окна ─────────────────
+    def get_state(self):
+        return {"cat": self.cat, "mode": self.mode, "diff": self.diff}
 
+    def set_state(self, st):
+        self.cat, self.mode, self.diff = st["cat"], st["mode"], st["diff"]
+        self._build()
+
+    def busy(self):
+        return self.search is not None or self.found is not None
+
+    # ── данные ───────────────────────────────────────────────────────────
+    def _locked(self):
+        return bool(D.CATEGORY_BY_ID[self.cat].get("hyper")) and not self.game.save.hyper_active()
+
+    def _maps(self):
+        return D.maps_for_mode(self.mode)
+
+    def _selected(self):
+        sel = self.game.save.selected_maps(self.mode)
+        return [m for m in self._maps() if m in sel]
+
+    # ── построение ───────────────────────────────────────────────────────
     def _build(self):
         destroy(self.ui)
         self.ui = Entity(parent=self.root)
         a = ar()
         g = self.game
         s = g.save
-        x0 = -a / 2 + 0.05
-        M.label("РЕЖИМ", self.ui, (x0, 0.38), 1.0, UI["cyan"], bold=True)
-        w = (a - 0.1 - 0.03) / 4
-        for i, mid in enumerate(D.MODE_ORDER):
+        self.top.refresh()
+        x0 = -a / 2 + 0.03
+        # категории (как вкладки CS2)
+        cx = x0
+        for c in D.MODE_CATEGORIES:
+            sel = c["id"] == self.cat
+            name = c["name"] + ("  " + M.T("⚡") if c.get("hyper") else "")
+            lbl = M.label(name, self.ui, (cx, 0.385), 1.15, UI["text"] if sel else UI["text_mute"], origin=(-0.5, 0),
+                          bold=True, z=-0.03)
+            w = M.text_width(lbl)
+            b = M.Btn("", self.ui, (cx + w / 2, 0.385), (w + 0.02, 0.05), color=UI["bg"], border=False, sound="click",
+                      on_click=lambda k=c["id"]: self._set_cat(k), z=-0.01)
+            b.color = M.col(UI["bg"], 0.0)
+            b.highlight_color = M.col("#ffffff", 0.05)
+            b.pressed_color = M.col("#ffffff", 0.08)
+            if sel:
+                M.ui_rect(self.ui, (cx + w / 2, 0.357), (w, 0.004), UI["cyan"], 1.0, z=-0.03)
+            cx += w + 0.05
+        M.ui_rect(self.ui, (0, 0.352), (a, 0.0015), UI["border"], 0.7, z=-0.02)
+        # под-режимы
+        cat = D.CATEGORY_BY_ID[self.cat]
+        mx = x0
+        for mid in cat["modes"]:
             md = D.MODES[mid]
-            x = x0 + w / 2 + i * (w + 0.01)
             sel = mid == self.mode
-            M.Btn("", self.ui, (x, 0.27), (w, 0.16), color="#0b2a3a" if sel else "#0d1529",
-                  border=UI["cyan"] if sel else "#26324a", on_click=lambda m=mid: self._set_mode(m))
-            M.label(md["name"], self.ui, (x - w / 2 + 0.015, 0.33), 1.05, UI["text"], bold=True, z=-0.05)
-            M.label(f"Птиц: {md['players']}" if mid != "waves" else "Волны врагов", self.ui, (x + w / 2 - 0.015, 0.33),
-                    0.65, UI["amber"], origin=(0.5, 0.5), z=-0.05)
-            M.label(wrap(md["desc"], 46), self.ui, (x - w / 2 + 0.015, 0.295), 0.62, UI["text_dim"], z=-0.05)
-        M.label("КАРТА", self.ui, (x0, 0.15), 1.0, UI["cyan"], bold=True)
-        maps = D.maps_for_mode(self.mode)
-        n = len(D.MAP_ORDER)
-        w2 = (a - 0.1 - 0.01 * (n - 1)) / n
-        for i, mp in enumerate(D.MAP_ORDER):
-            m = D.MAPS[mp]
-            x = x0 + w2 / 2 + i * (w2 + 0.01)
-            ok = mp in maps
-            sel = mp == self.map
-            b = M.Btn("", self.ui, (x, 0.02), (w2, 0.22), color="#0d1529", border=UI["cyan"] if sel else "#26324a",
-                      on_click=lambda mp=mp: self._set_map(mp), disabled=not ok)
-            Entity(parent=self.ui, model=M.gradient_mesh(w2 - 0.012, 0.08, m["sky_top"], m["sky_bottom"], horizontal=False),
-                   position=(x, 0.075, -0.05))
-            M.ui_rect(self.ui, (x, 0.03), (w2 - 0.012, 0.012), m["ground"], 1.0, 0.0, z=-0.05)
-            M.label(m["name"], self.ui, (x, 0.005), 0.72, UI["text"] if ok else UI["text_mute"], origin=(0, 0.5),
-                    z=-0.05, bold=True)
-            M.label(wrap(m["desc"], 30), self.ui, (x, -0.025), 0.5, UI["text_dim"] if ok else UI["text_mute"],
-                    origin=(0, 0.5), z=-0.05)
-            if not ok:
-                txt = "только 5×5" if mp == "mirage" else "не для 5×5"
-                M.label(txt, self.ui, (x, 0.075), 0.7, UI["red"], origin=(0, 0), z=-0.06, bold=True)
-        M.label("СЛОЖНОСТЬ", self.ui, (x0, -0.15), 1.0, UI["cyan"], bold=True)
-        opts = [(k, D.DIFFICULTIES[k]["name"]) for k in D.DIFF_ORDER]
-        cols = {k: D.DIFFICULTIES[k]["color"] for k in D.DIFF_ORDER}
-        M.Segmented(opts, self.ui, (x0, -0.21), 0.6, 0.055, self.diff, self._set_diff, cols, text_scale=0.95)
-        d = D.DIFFICULTIES[self.diff]
-        M.label(f"Боты: HP x{d['bot_hp']:.2f}, урон x{d['bot_dmg']:.2f} · награды x{d['reward']:.1f}", self.ui,
-                (x0, -0.26), 0.7, UI["text_dim"])
+            lbl_txt = md["name"]
+            w = max(0.16, len(M.T(lbl_txt)) * 0.0135 + 0.04)
+            M.Btn(lbl_txt, self.ui, (mx + w / 2, 0.315), (w, 0.044), color="#0b2a3a" if sel else UI["panel_hi"],
+                  border=UI["cyan"] if sel else UI["border"], text_scale=0.8, bold=sel,
+                  on_click=lambda m=mid: self._set_mode(m))
+            mx += w + 0.008
+        # ── левая колонка
+        lw = 0.44
+        lx = x0 + lw / 2
+        md = D.MODES[self.mode]
+        P = M.Panel(self.ui, (lx, 0.155), (lw, 0.26), alpha=0.9)
+        M.label(md["name"].upper(), P, (-lw / 2 + 0.018, 0.112), 1.25, UI["text"], bold=True)
+        M.label(wrap(md["desc"], 46), P, (-lw / 2 + 0.018, 0.075), 0.66, UI["text_dim"])
+        rows = []
+        if md.get("teams"):
+            n = md["players"] // 2
+            rows.append(("Формат", f"{n} × {n}"))
+        elif self.mode == "waves":
+            rows.append(("Формат", "1 против волн"))
+        else:
+            rows.append(("Птиц", str(md["players"])))
+        if md.get("rounds"):
+            rows.append(("Раунды", f"до {md['rounds']} побед" + (" · смена сторон" if md.get("halftime") else "")))
+        if md.get("hotspot"):
+            rows.append(("Время", D.fmt_time(md["time_limit"]) + " · возрождение 5 с"))
+        if md.get("no_flight"):
+            rows.append(("Правило", "Полёты запрещены"))
+        rows.append(("Награда", f"{md['reward_base']} + {md['win_bonus']} за победу"))
+        for i, (k, v) in enumerate(rows):
+            y = -0.035 - i * 0.026
+            M.label(k, P, (-lw / 2 + 0.018, y), 0.62, UI["text_mute"])
+            M.label(v, P, (-lw / 2 + 0.11, y), 0.64, UI["text"])
+        # статус: Hyper / звание / сложность
+        Q = M.Panel(self.ui, (lx, -0.09), (lw, 0.2), alpha=0.9,
+                    border=D.HYPER["color"] if self.cat == "competitive" else None)
+        self.hyper_lbl = None
+        if self.cat == "competitive":
+            hc = D.HYPER["color"]
+            M.label(M.T("⚡ ") + D.HYPER["name"].upper(), Q, (-lw / 2 + 0.018, 0.078), 0.85, hc, bold=True,
+                    origin=(-0.5, 0))
+            self.hyper_lbl = M.label("", Q, (lw / 2 - 0.018, 0.078), 0.72, UI["text"], origin=(0.5, 0))
+            price = D.fmt_int(D.HYPER["price"])
+            if s.hyper_active():
+                M.Btn(f"Продлить на 1 час · {price} перьев", Q, (0, 0.038), (lw - 0.036, 0.036), text_scale=0.66,
+                      accent=hc, on_click=self._buy_hyper)
+            else:
+                M.Btn(f"КУПИТЬ НА 1 ЧАС · {price} перьев", Q, (0, 0.038), (lw - 0.036, 0.04), text_scale=0.72,
+                      accent=hc, color="#2a240b", bold=True, on_click=self._buy_hyper,
+                      disabled=s.feathers < D.HYPER["price"])
+            M.ui_rect(Q, (0, 0.008), (lw - 0.036, 0.0015), UI["border"], 0.7, z=-0.01)
+            rs = s.rank_state(self.mode)
+            if md.get("ranked") == "elo":
+                name, c, sub = D.elo_info(rs)
+                head = "РЕЙТИНГ ПРЕМЬЕРА"
+            else:
+                name, c, sub = D.rank_info(rs)
+                head = f"ЗВАНИЕ · {md['short'].upper()}"
+            M.label(head, Q, (-lw / 2 + 0.018, -0.012), 0.6, UI["text_mute"], bold=True, origin=(-0.5, 0))
+            M.ui_rect(Q, (-lw / 2 + 0.03, -0.045), (0.022, 0.022), c, 1.0, 0.004, z=-0.01)
+            M.label(name, Q, (-lw / 2 + 0.05, -0.045), 1.0, c, origin=(-0.5, 0), bold=True)
+            M.label(sub, Q, (lw / 2 - 0.018, -0.045), 0.62, UI["text_dim"], origin=(0.5, 0))
+            dk = s.ranked_difficulty(self.mode) or "normal"
+            dd = D.DIFFICULTIES[dk]
+            M.label(f"Соперники по {'рейтингу' if md.get('ranked') == 'elo' else 'званию'}:", Q,
+                    (-lw / 2 + 0.018, -0.078), 0.58, UI["text_mute"], origin=(-0.5, 0))
+            M.label(dd["name"], Q, (lw / 2 - 0.018, -0.078), 0.62, dd["color"], origin=(0.5, 0), bold=True)
+            self._tick_hyper()
+        else:
+            M.label("СЛОЖНОСТЬ БОТОВ", Q, (-lw / 2 + 0.018, 0.083), 0.75, UI["cyan"], bold=True)
+            opts = [(k, D.DIFFICULTIES[k]["name"]) for k in D.DIFF_ORDER]
+            cols = {k: D.DIFFICULTIES[k]["color"] for k in D.DIFF_ORDER}
+            M.Segmented(opts, Q, (-lw / 2 + 0.018, 0.035), lw - 0.036, 0.045, self.diff, self._set_diff, cols,
+                        text_scale=0.8)
+            d = D.DIFFICULTIES[self.diff]
+            M.label(f"Боты: здоровье x{d['bot_hp']:.2f}, урон x{d['bot_dmg']:.2f}", Q, (-lw / 2 + 0.018, -0.01), 0.6,
+                    UI["text_dim"])
+            M.label(f"Награды x{d['reward']:.1f}", Q, (-lw / 2 + 0.018, -0.035), 0.6, UI["amber"])
+            if self.cat == "casual":
+                M.label("Хаос: перьепады, аптечный дождь, метеориты…", Q, (-lw / 2 + 0.018, -0.065), 0.56,
+                        UI["magenta"])
+            else:
+                M.label("Без влияния на звание — просто тренировка.", Q, (-lw / 2 + 0.018, -0.065), 0.56,
+                        UI["text_mute"])
         # птица игрока
         bid = s.selected
         st = s.bird(bid)
-        P = M.Panel(self.ui, (a / 2 - 0.33, -0.27), (0.6, 0.27), alpha=0.9, border=UI["cyan"])
-        Entity(parent=P, model="quad", texture=g.preview(bid, st["evolved"]), scale=0.17, x=-0.2, y=0.02, z=-0.01)
-        M.label(D.bird_display_name(bid, st["evolved"]), P, (-0.1, 0.095), 1.2, UI["text"], bold=True)
+        B = M.Panel(self.ui, (lx, -0.31), (lw, 0.19), alpha=0.9, border=UI["cyan"])
+        Entity(parent=B, model="quad", texture=g.preview(bid, st["evolved"]), scale=0.15, x=-lw / 2 + 0.09, z=-0.01)
+        M.label(D.bird_display_name(bid, st["evolved"]), B, (-lw / 2 + 0.175, 0.07), 1.05, UI["text"], bold=True)
         cls = D.CLASSES[D.get_bird(bid)["cls"]]
-        M.label(cls["name"], P, (-0.1, 0.058), 0.75, cls["color"])
-        M.StarRow(P, (-0.1, 0.025), st["stars"], 6, 0.02, 0.003, color_on=D.STARS[st["stars"]]["color"])
-        M.label(f"Ур. {st['level']}", P, (0.06, 0.025), 0.75, UI["text_dim"], origin=(-0.5, 0))
-        unl = sum(1 for i in range(6) if D.slot_unlocked(i, st["stars"]))
-        M.label(f"Слотов способностей: {unl}/6", P, (-0.1, -0.01), 0.65, UI["text_dim"])
-        M.Btn("Сменить птицу", P, (-0.2, -0.09), (0.17, 0.045), text_scale=0.7, on_click=lambda: g.goto("hangar"))
-        M.Btn("В БОЙ", P, (0.11, -0.085), (0.32, 0.075), color="#0b3b4a", accent=UI["cyan"], bold=True,
-              text_scale=1.5, on_click=self._go)
-        ctl = M.Panel(self.ui, (x0 + 0.4, -0.39), (0.8, 0.13), alpha=0.7)
-        M.label("УПРАВЛЕНИЕ", ctl, (-0.385, 0.052), 0.62, UI["cyan"], bold=True)
-        for i, (k, v) in enumerate(D.CONTROLS):
-            cx = -0.385 + (i % 3) * 0.265
-            cy = 0.018 - (i // 3) * 0.03
-            M.label(k, ctl, (cx, cy), 0.52, UI["text"], bold=True)
-            M.label(v.split(" (")[0].split(" / ")[0], ctl, (cx + 0.085, cy), 0.5, UI["text_dim"])
+        M.label(cls["name"], B, (-lw / 2 + 0.175, 0.035), 0.7, cls["color"])
+        M.StarRow(B, (-lw / 2 + 0.175, 0.005), st["stars"], 6, 0.018, 0.003, color_on=D.STARS[st["stars"]]["color"])
+        M.label(f"Ур. {st['level']}", B, (-lw / 2 + 0.315, 0.005), 0.7, UI["text_dim"], origin=(-0.5, 0))
+        if self.mode == "carpet" and D.can_fly(bid, st["evolved"]):
+            M.label("Здесь ваша птица ходит пешком", B, (-lw / 2 + 0.175, -0.03), 0.56, UI["amber"])
+        elif self.mode == "carpet":
+            M.label("Нелетающая птица — бонус режима!", B, (-lw / 2 + 0.175, -0.03), 0.56, UI["green"])
+        M.Btn("Сменить птицу", B, (-lw / 2 + 0.25, -0.065), (0.15, 0.038), text_scale=0.66,
+              on_click=lambda: g.goto("hangar"))
+        # ── справа: карты
+        rx0 = x0 + lw + 0.03
+        rx1 = a / 2 - 0.03
+        rw = rx1 - rx0
+        maps = self._maps()
+        sel = self._selected()
+        hl = M.label("КАРТЫ", self.ui, (rx0, 0.25), 0.95, UI["cyan"], bold=True, origin=(-0.5, 0))
+        M.label(f"выбрано {len(sel)} из {len(maps)} · бой на случайной из отмеченных", self.ui,
+                (rx0 + M.text_width(hl) + 0.015, 0.25), 0.66, UI["text_dim"], origin=(-0.5, 0))
+        M.Btn("Все", self.ui, (rx1 - 0.16, 0.25), (0.07, 0.034), text_scale=0.66, on_click=self._all_maps)
+        M.Btn("Сбросить", self.ui, (rx1 - 0.055, 0.25), (0.11, 0.034), text_scale=0.66, on_click=self._clear_maps)
+        top_y, bot_y = 0.225, -0.32
+        avail_h = top_y - bot_y
+        n = max(1, len(maps))
+        cols = n
+        while cols > 1 and (rw - 0.012 * (cols - 1)) / cols < 0.125:
+            cols -= 1
+        rows_n = math.ceil(n / cols)
+        cw = min(0.21, (rw - 0.012 * (cols - 1)) / cols)
+        ch = min(cw * 2.5, (avail_h - 0.012 * (rows_n - 1)) / rows_n)
+        cw = min(cw, ch * 0.62) if rows_n > 1 else cw
+        total_w = cols * cw + (cols - 1) * 0.012
+        sx = rx0 + (rw - total_w) / 2
+        locked = self._locked()
+        self.cards = {}
+        for i, mp in enumerate(maps):
+            r_, c_ = divmod(i, cols)
+            x = sx + cw / 2 + c_ * (cw + 0.012)
+            y = top_y - ch / 2 - r_ * (ch + 0.012)
+            self._map_card(mp, x, y, cw, ch, mp in sel, locked)
+        # ── низ справа: кнопка
+        self.go_btn = None
+        if locked:
+            txt, dis = "НУЖЕН HYPER BIRD", True
+        elif not sel:
+            txt, dis = "ОТМЕТЬТЕ КАРТУ", True
+        else:
+            txt, dis = "В БОЙ", False
+        self.go_btn = M.Btn(txt, self.ui, (rx1 - 0.17, -0.41), (0.34, 0.085), color="#14532d", accent=UI["green"],
+                            bold=True, text_scale=1.6 if not dis else 1.0, on_click=self._go, disabled=dis)
+        diff_name = D.DIFFICULTIES[s.ranked_difficulty(self.mode) or self.diff]["name"]
+        summary = f"{md['name']} · карт: {len(sel)} · {diff_name}"
+        M.label(summary, self.ui, (rx1 - 0.36, -0.41), 0.75, UI["text_dim"], origin=(0.5, 0))
+        self.status_lbl = M.label("", self.ui, (rx1 - 0.36, -0.44), 0.72, UI["cyan"], origin=(0.5, 0.5))
 
-    def _set_mode(self, m):
-        self.mode = m
-        self._fix_map()
+    def _map_card(self, mp, x, y, w, h, on, locked):
+        m = D.MAPS[mp]
+        root = Entity(parent=self.ui, position=(x, y, -0.02))
+        btn = M.Btn("", root, (0, 0), (w, h), color="#0d1529", radius=0.01,
+                    border=UI["cyan"] if on and not locked else "#26324a",
+                    on_click=lambda: self._toggle_map(mp), sound="click", z=0.0)
+        img = Entity(parent=root, model="quad", texture=map_poster(mp), scale=(w - 0.008, h - 0.008), z=-0.01)
+        if not on or locked:
+            img.color = M.col("#5a6478" if not locked else "#3a4152")
+        nm = M.label(m["name"], root, (-w / 2 + 0.012, -h / 2 + 0.05), 0.8, UI["text"], z=-0.03,
+                     bold=True, origin=(-0.5, 0))
+        if M.text_width(nm) > w - 0.024:
+            nm.scale = 0.8 * (w - 0.024) / M.text_width(nm)
+        tags = []
+        if m.get("points"):
+            tags.append(f"Точек: {m['points']}")
+        tags.append({"sunset": "закат", "day": "день", "night": "ночь", "overcast": "пасмурно",
+                     "fog": "туман"}.get(m.get("time", "day"), ""))
+        M.label(" · ".join(t for t in tags if t), root, (-w / 2 + 0.012, -h / 2 + 0.024), 0.56, UI["text_dim"], z=-0.03,
+                origin=(-0.5, 0))
+        # галочка
+        bx, by = w / 2 - 0.022, h / 2 - 0.022
+        M.ui_rect(root, (bx, by), (0.03, 0.03), "#0b1222", 0.9, 0.006, z=-0.03)
+        if on:
+            M.ui_rect(root, (bx, by), (0.024, 0.024), UI["cyan"], 1.0, 0.005, z=-0.035)
+            M.label("✓" if M._supported("✓") else "+", root, (bx, by), 0.9, "#0b1222", origin=(0, 0), z=-0.04, bold=True)
+        if locked:
+            M.ui_rect(root, (0, 0.02), (w * 0.8, 0.05), "#000000", 0.6, 0.01, z=-0.04)
+            M.label("HYPER BIRD", root, (0, 0.02), 0.75, D.HYPER["color"], origin=(0, 0), z=-0.05, bold=True)
+        self.cards[mp] = btn
+
+    # ── действия ─────────────────────────────────────────────────────────
+    def _set_cat(self, c):
+        if self.busy() or c == self.cat:
+            return
+        self.cat = c
+        modes = D.CATEGORY_BY_ID[c]["modes"]
+        last = self.game.save.last.get("mode")
+        self.mode = last if last in modes else modes[0]
+        self.game.save.set_last(cat=c, mode=self.mode)
         self._build()
 
-    def _set_map(self, mp):
-        if mp in D.maps_for_mode(self.mode):
-            self.map = mp
-            self._build()
+    def _set_mode(self, m):
+        if self.busy():
+            return
+        self.mode = m
+        self.game.save.set_last(cat=self.cat, mode=m)
+        self._build()
 
     def _set_diff(self, d):
         self.diff = d
+        self.game.save.set_last(difficulty=d)
         self._build()
 
-    def _go(self):
-        self.game.save.set_last(mode=self.mode, map_id=self.map, difficulty=self.diff)
-        self.game.start_battle(self.mode, self.map, self.diff)
+    def _toggle_map(self, mp):
+        if self.busy():
+            return
+        if self._locked():
+            self.game.toast("Соревновательные режимы — только со статусом Hyper Bird", D.HYPER["color"])
+            return
+        self.game.save.toggle_map(self.mode, mp)
+        self._build()
 
+    def _all_maps(self):
+        if not self.busy():
+            self.game.save.set_maps(self.mode, self._maps())
+            self._build()
+
+    def _clear_maps(self):
+        if not self.busy():
+            self.game.save.set_maps(self.mode, [])
+            self._build()
+
+    def _buy_hyper(self):
+        g = self.game
+        s = g.save
+        price = D.HYPER["price"]
+        if s.feathers < price:
+            g.toast(f"Нужно {D.fmt_int(price)} перьев", UI["red"])
+            g.audio.play("error", 0.6)
+            return
+
+        def buy():
+            if s.buy_hyper():
+                g.audio.play("buy", 0.9)
+                g.toast(f"{D.HYPER['name']} активен ещё {D.fmt_hms(s.hyper_left())}", D.HYPER["color"])
+                self._build()
+
+        ext = s.hyper_active()
+        g.modal("Продлить Hyper Bird?" if ext else "Купить Hyper Bird?",
+                f"{'+1 час' if ext else '1 час'} статуса за {D.fmt_int(price)} перьев. Открывает соревновательные "
+                f"режимы, звания и Эло, +10% перьев за бои.", on_yes=buy, yes="КУПИТЬ")
+
+    def _tick_hyper(self):
+        if self.hyper_lbl is None:
+            return
+        s = self.game.save
+        if s.hyper_active():
+            M.set_text(self.hyper_lbl, f"осталось {D.fmt_hms(s.hyper_left())}")
+            self.hyper_lbl.color = M.col(UI["green"])
+        else:
+            M.set_text(self.hyper_lbl, "не активен")
+            self.hyper_lbl.color = M.col(UI["red"])
+
+    def _go(self):
+        if self.search is not None:
+            self._cancel()
+            return
+        if self.busy() or self._locked() or not self._selected():
+            return
+        self.search = {"t": 0.0, "dur": random.uniform(1.6, 3.4)}
+        self.go_btn.set_text("ОТМЕНА")
+        self.go_btn.set_color("#3a1420")
+        self.go_btn.set_border(UI["red"])
+        self.game.audio.play("whoosh", 0.6)
+
+    def _cancel(self):
+        self.search = None
+        if self.found is not None:
+            destroy(self.found["root"])
+            self.found = None
+        self._build()
+
+    def _match_found(self):
+        self.search = None
+        g = self.game
+        mp = random.choice(self._selected())
+        md = D.MODES[self.mode]
+        diff = g.save.ranked_difficulty(self.mode) or self.diff
+        root = Entity(parent=camera.ui, z=-0.6)
+        fullscreen_rect(root, "#000000", 0.55, z=0.02, collider=True)
+        P = M.Panel(root, (0, 0.02), (0.62, 0.42), alpha=0.97, border=UI["green"])
+        M.label("МАТЧ НАЙДЕН", P, (0, 0.17), 2.0, UI["green"], origin=(0, 0), bold=True)
+        Entity(parent=P, model="quad", texture=map_poster(mp), scale=(0.56, 0.11), y=0.075, z=-0.01,
+               texture_scale=(1, 0.098), texture_offset=(0, 0.5))
+        M.label(f"{D.MAPS[mp]['name']}", P, (0, 0.075), 1.2, UI["text"], origin=(0, 0), bold=True, z=-0.02)
+        M.label(f"{md['name']} · {D.DIFFICULTIES[diff]['name']}", P, (0, 0.003), 0.8, UI["text_dim"], origin=(0, 0))
+        n = max(2, md["players"])
+        dots = []
+        dw = min(0.04, 0.5 / n)
+        for i in range(n):
+            dots.append(M.ui_rect(P, (-(n - 1) * dw / 2 + i * dw, -0.04), (dw * 0.7, 0.018), "#334155", 1.0, 0.004,
+                                  z=-0.02))
+        bar = M.Bar(P, (0, -0.075), (0.5, 0.01), UI["green"], value=1.0)
+        M.Btn("ПРИНЯТЬ", P, (0, -0.135), (0.3, 0.07), color="#14532d", accent=UI["green"], bold=True, text_scale=1.4,
+              on_click=self._accept)
+        self.found = {"root": root, "map": mp, "diff": diff, "t": 0.0, "dur": 8.0, "dots": dots, "bar": bar,
+                      "accepted": False, "acc_t": 0.0}
+        g.audio.play("fanfare", 0.7)
+
+    def _accept(self):
+        f = self.found
+        if f is None or f["accepted"]:
+            return
+        f["accepted"] = True
+        f["acc_t"] = 0.0
+        self.game.audio.play("click", 0.8)
+
+    def _launch(self):
+        f = self.found
+        self.found = None
+        g = self.game
+        g.save.set_last(cat=self.cat, mode=self.mode, map_id=f["map"],
+                        difficulty=self.diff if not D.MODES[self.mode].get("ranked") else None)
+        destroy(f["root"])
+        g.start_battle(self.mode, f["map"], f["diff"])
+
+    def _back(self):
+        if self.busy():
+            self._cancel()
+        else:
+            self.game.goto("menu")
+
+    # ── кадр ─────────────────────────────────────────────────────────────
     def update(self, dt):
-        pass
+        self._tick_t += dt
+        if self._tick_t >= 1.0:
+            self._tick_t = 0.0
+            self._tick_hyper()
+        if self.search is not None:
+            sr = self.search
+            sr["t"] += dt
+            dots = "." * (int(sr["t"] * 3) % 4)
+            M.set_text(self.status_lbl, f"Поиск матча{dots}  {D.fmt_time(sr['t'])}")
+            if sr["t"] >= sr["dur"]:
+                self._match_found()
+        elif self.found is not None:
+            f = self.found
+            f["t"] += dt
+            n = len(f["dots"])
+            k = D.clamp(f["t"] / 1.8, 0, 1) if not f["accepted"] else 1.0
+            ready = int(k * (n - 1)) + (1 if f["accepted"] else 0)
+            if f["accepted"]:
+                f["acc_t"] += dt
+                ready = n
+            for i, d in enumerate(f["dots"]):
+                d.color = M.col(UI["green"] if i < ready else "#334155")
+            f["bar"].set(max(0.0, 1.0 - f["t"] / f["dur"]))
+            if (f["accepted"] and f["acc_t"] >= 0.6) or f["t"] >= f["dur"]:
+                self._launch()
 
     def input(self, key):
+        if self.found is not None:
+            if key in ("enter", "space"):
+                self._accept()
+            elif key == "escape":
+                self._cancel()
+            return
         if key == "escape":
-            self.game.goto("menu")
+            self._back()
         elif key == "enter":
             self._go()
 
     def destroy(self):
+        if self.found is not None:
+            destroy(self.found["root"])
+            self.found = None
         destroy(self.root)
 
 
@@ -1643,69 +2545,120 @@ class ResultsScreen:
                x=-a / 2 + a * 0.35, z=0.05)
         won = result["won"]
         x0 = -a / 2 + 0.06
-        M.label(result["title"], self.root, (x0, 0.42), 3.0, UI["green"] if won else UI["red"], bold=True)
+        draw = result.get("title", "").upper().startswith("НИЧЬЯ")
+        M.label(result["title"], self.root, (x0, 0.42), 3.0, UI["amber"] if draw else (UI["green"] if won else UI["red"]),
+                bold=True)
         M.label(result["sub"], self.root, (x0, 0.33), 1.0, UI["text_dim"])
         md = D.MODES[result["mode"]]
-        M.label(f"{md['name']} · {D.MAPS[result['map']]['name']} · {D.DIFFICULTIES[result['difficulty']]['name']}",
-                self.root, (x0, 0.29), 0.8, UI["text_mute"])
+        diff = D.DIFFICULTIES[result["difficulty"]]["name"]
+        tag = D.CATEGORY_BY_ID[md["cat"]]["name"].capitalize()
+        M.label(f"{tag} · {md['name']} · {D.MAPS[result['map']]['name']} · {diff}", self.root, (x0, 0.29), 0.8,
+                UI["text_mute"])
         # статистика
         stats = []
-        if result["mode"] == "br":
+        if result.get("rounds_for") is not None:
+            stats.append(("Счёт", f"{result['rounds_for']} : {result['rounds_against']}"))
+        elif result.get("capture") is not None:
+            ca, cb = result["capture"]
+            stats.append(("Удержание", f"{int(round(ca * 100))}% : {int(round(cb * 100))}%"))
+        elif result["mode"] in ("br", "carpet"):
             stats.append(("Место", f"#{result['place']} / {result['total']}"))
         if result["mode"] == "waves":
             stats.append(("Волн отбито", str(result["wave"])))
         stats += [("Сбито", str(result["kills"])), ("Урон", D.fmt_int(result["damage"])),
                   ("Время", D.fmt_time(result["duration"]))]
-        for i, (n, v) in enumerate(stats):
-            x = x0 + 0.005 + i * 0.19
-            M.label(v, self.root, (x, 0.22), 1.4, UI["text"], bold=True)
+        for i, (n, v) in enumerate(stats[:5]):
+            x = x0 + 0.005 + i * 0.17
+            M.label(v, self.root, (x, 0.22), 1.35, UI["text"], bold=True)
             M.label(n, self.root, (x, 0.17), 0.72, UI["text_dim"])
+        # раунды по порядку
+        log = result.get("round_log") or []
+        if log:
+            for i, w in enumerate(log[:12]):
+                c = UI["green"] if w == "A" else UI["red"]
+                M.ui_rect(self.root, (x0 + 0.01 + i * 0.026, 0.135), (0.02, 0.012), c, 0.95, 0.004)
         # награды
         rw = result["rewards"]
-        P = M.Panel(self.root, (x0 + 0.3, -0.03), (0.6, 0.3), alpha=0.88)
-        M.label("НАГРАДЫ", P, (-0.28, 0.125), 0.85, UI["amber"], bold=True)
-        y = 0.09
+        P = M.Panel(self.root, (x0 + 0.3, -0.03), (0.6, 0.27), alpha=0.88)
+        M.label("НАГРАДЫ", P, (-0.28, 0.11), 0.85, UI["amber"], bold=True)
+        y = 0.075
         for name, val in rw["breakdown"][:6]:
-            M.label(name, P, (-0.28, y), 0.72, UI["text_dim"])
-            M.label(f"+{val}" if isinstance(val, (int, float)) else str(val), P, (0.0, y), 0.72, UI["text"],
+            M.label(name, P, (-0.28, y), 0.7, UI["text_dim"])
+            M.label(f"+{val}" if isinstance(val, (int, float)) else str(val), P, (0.0, y), 0.7, UI["text"],
                     origin=(0.5, 0.5))
-            y -= 0.028
-        tx = 0.06
-        for n, v, c in (("Перья", rw["feathers"], UI["amber"]), ("Опыт птицы", rw["xp"], UI["xp"]),
-                        ("SP", rw["sp"], UI["violet"])):
-            M.label(f"+{D.fmt_int(v)}", P, (tx + 0.21, 0.08 - ["Перья", "Опыт птицы", "SP"].index(n) * 0.065), 1.4, c,
-                    origin=(0.5, 0.5), bold=True)
-            M.label(n, P, (tx + 0.21, 0.045 - ["Перья", "Опыт птицы", "SP"].index(n) * 0.065), 0.65, UI["text_dim"],
-                    origin=(0.5, 0.5))
+            y -= 0.027
+        for i, (n, v, c) in enumerate((("Перья", rw["feathers"], UI["amber"]), ("Опыт птицы", rw["xp"], UI["xp"]),
+                                       ("SP", rw["sp"], UI["violet"]))):
+            M.label(f"+{D.fmt_int(v)}", P, (0.27, 0.07 - i * 0.065), 1.35, c, origin=(0.5, 0.5), bold=True)
+            M.label(n, P, (0.27, 0.037 - i * 0.065), 0.62, UI["text_dim"], origin=(0.5, 0.5))
+        # звание / Эло
+        if result.get("rank_after") is not None:
+            R = M.Panel(self.root, (x0 + 0.3, -0.215), (0.6, 0.085), alpha=0.9, border=D.HYPER["color"])
+            if md.get("ranked") == "elo":
+                name, c, sub = D.elo_info(result["rank_after"])
+                dlt = int(result.get("elo_delta", 0))
+                M.label("РЕЙТИНГ ПРЕМЬЕРА", R, (-0.28, 0.025), 0.62, UI["text_mute"], bold=True)
+                M.label(name, R, (-0.28, -0.012), 1.3, c, bold=True, origin=(-0.5, 0))
+                if result["rank_after"].get("played", 0) >= D.ELO_CALIBRATION:
+                    M.label(f"{'+' if dlt >= 0 else ''}{dlt}", R, (0.27, 0.0), 1.4, UI["green"] if dlt >= 0 else UI["red"],
+                            origin=(0.5, 0), bold=True)
+                else:
+                    M.label(sub, R, (0.27, 0.0), 0.75, UI["text_dim"], origin=(0.5, 0))
+            else:
+                b0, b1 = result.get("rank_before", {}), result["rank_after"]
+                name, c, sub = D.rank_info(b1)
+                M.label(f"ЗВАНИЕ · {md['short'].upper()}", R, (-0.28, 0.025), 0.62, UI["text_mute"], bold=True)
+                M.label(name, R, (-0.28, -0.012), 1.2, c, bold=True, origin=(-0.5, 0))
+                if b1.get("played", 0) > D.RANK_CALIBRATION and b0.get("played", 0) >= D.RANK_CALIBRATION:
+                    if b1["rank"] > b0.get("rank", 0):
+                        txt, tc = "ПОВЫШЕНИЕ!", UI["green"]
+                    elif b1["rank"] < b0.get("rank", 0):
+                        txt, tc = "ПОНИЖЕНИЕ", UI["red"]
+                    else:
+                        dv = int(b1.get("rp", 0) - b0.get("rp", 0))
+                        txt, tc = f"{'+' if dv >= 0 else ''}{dv} очков", UI["green"] if dv >= 0 else UI["red"]
+                    M.label(txt, R, (0.27, 0.012), 0.95, tc, origin=(0.5, 0), bold=True)
+                    M.label(sub, R, (0.27, -0.02), 0.6, UI["text_dim"], origin=(0.5, 0))
+                else:
+                    M.label(sub, R, (0.27, 0.0), 0.75, UI["text_dim"], origin=(0.5, 0))
+            yb = -0.29
+        else:
+            yb = -0.2
         # прогресс птицы
         cap = D.level_cap(st["stars"])
-        M.label(f"{D.bird_display_name(bid, st['evolved'])}: ур. {st['level']} / {cap}", self.root, (x0, -0.22), 0.9,
+        M.label(f"{D.bird_display_name(bid, st['evolved'])}: ур. {st['level']} / {cap}", self.root, (x0, yb), 0.9,
                 UI["text"], bold=True)
         if st["level"] < cap:
             cost = D.level_cost(st["level"])
-            self.xp_bar = M.Bar(self.root, (x0 + 0.3, -0.255), (0.6, 0.014), UI["xp"], value=0)
+            self.xp_bar = M.Bar(self.root, (x0 + 0.3, yb - 0.035), (0.6, 0.014), UI["xp"], value=0)
             self.xp_target = D.clamp(st["xp"] / cost, 0, 1)
-            M.label(f"{int(st['xp'])} / {cost}", self.root, (x0 + 0.6, -0.22), 0.7, UI["text_dim"], origin=(0.5, 0.5))
+            M.label(f"{int(st['xp'])} / {cost}", self.root, (x0 + 0.6, yb), 0.7, UI["text_dim"], origin=(0.5, 0.5))
         else:
             self.xp_bar = None
             M.label(D.MAX_LEVEL_TEXT if st["level"] >= D.MAX_LEVEL else "Кап уровня — нужна новая звезда", self.root,
-                    (x0 + 0.6, -0.22), 0.7, UI["amber"], origin=(0.5, 0.5))
+                    (x0 + 0.6, yb), 0.7, UI["amber"], origin=(0.5, 0.5))
         # советы
         hints = list(result.get("hints", []))
         hints.insert(0, s.next_hint(bid))
-        y = -0.3
-        for h in hints[:3]:
-            M.label("· " + M.T(h), self.root, (x0, y), 0.72, UI["cyan"])
-            y -= 0.03
+        y = yb - 0.07
+        for h in [h for h in hints if h][:1 if result.get("rank_after") is not None else 3]:
+            M.label("· " + M.T(h), self.root, (x0, y), 0.7, UI["cyan"])
+            y -= 0.028
         # кнопки
         M.Btn("ЕЩЁ РАЗ", self.root, (x0 + 0.1, -0.44), (0.19, 0.06), color="#0b3b4a", accent=UI["cyan"], bold=True,
-              on_click=lambda: game.start_battle(result["mode"], result["map"], result["difficulty"]))
-        M.Btn("В АНГАР", self.root, (x0 + 0.3, -0.44), (0.19, 0.06), on_click=lambda: game.goto("hangar"))
+              on_click=lambda: game.play_again(result))
+        M.Btn("К РЕЖИМАМ", self.root, (x0 + 0.3, -0.44), (0.19, 0.06), on_click=lambda: game.goto("play"))
         ready = s.upgrade_ready(bid)
         M.Btn("ПРОКАЧКА" + (" (!)" if ready else ""), self.root, (x0 + 0.5, -0.44), (0.19, 0.06), accent=UI["amber"],
               on_click=lambda: game.goto("hangar", open_upgrade=True))
         self.t = 0.0
         game.audio.play("coin", 0.8)
+
+    def get_state(self):
+        return {"t": self.t}
+
+    def set_state(self, st):
+        self.t = max(self.t, st.get("t", 0.0))
 
     def update(self, dt):
         self.t += dt
@@ -1715,78 +2668,224 @@ class ResultsScreen:
     def input(self, key):
         if key == "escape":
             self.game.goto("menu")
+        elif key == "enter":
+            self.game.play_again(self.r)
 
     def destroy(self):
         destroy(self.root)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  НАСТРОЙКИ
+#  НАСТРОЙКИ (вкладки: игра, графика, экран, звук)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class SettingsScreen:
-    def __init__(self, game):
+    TABS = (("game", "ИГРА"), ("gfx", "ГРАФИКА"), ("screen", "ЭКРАН"), ("audio", "ЗВУК"))
+
+    def __init__(self, game, tab="game"):
         self.game = game
-        s = game.save
         self.root = Entity(parent=camera.ui)
         game.stage.activate(orbit=False, offset=0.0)
         fullscreen_rect(self.root, UI["bg"], 0.8, z=0.1)
         self.top = TopBar(game, self.root, "НАСТРОЙКИ", back=lambda: game.goto("menu"))
-        st = s.settings
-        P = M.Panel(self.root, (-0.3, -0.03), (0.66, 0.8), alpha=0.9)
-        P.bg.collider = "box"
-        M.label("ЗВУК", P, (-0.3, 0.36), 0.95, UI["cyan"], bold=True)
-        sl = [("Общая громкость", "master", 0, 1, None), ("Музыка", "music", 0, 1, None), ("Звуки", "sfx", 0, 1, None)]
-        y = 0.29
-        for name, key, lo, hi, fmt in sl:
-            M.UISlider(name, P, (-0.28, y), 0.56, st[key], lo, hi, on_change=lambda v, k=key: game.set_setting(k, v))
-            y -= 0.075
-        M.label("УПРАВЛЕНИЕ", P, (-0.3, y + 0.01), 0.95, UI["cyan"], bold=True)
-        y -= 0.06
-        M.UISlider("Чувствительность мыши", P, (-0.28, y), 0.56, st["sensitivity"], 0.2, 3.0,
-                   on_change=lambda v: game.set_setting("sensitivity", v), fmt=lambda v: f"{v:.2f}")
-        y -= 0.075
-        M.UISlider("Тряска камеры", P, (-0.28, y), 0.56, st["camera_shake"], 0, 1,
-                   on_change=lambda v: game.set_setting("camera_shake", v))
-        y -= 0.07
-        M.label("ГРАФИКА", P, (-0.3, y + 0.01), 0.95, UI["cyan"], bold=True)
-        y -= 0.05
-        opts = [(k, D.QUALITY_PRESETS[k]["name"]) for k in D.QUALITY_ORDER]
-        M.Segmented(opts, P, (-0.3, y), 0.6, 0.048, st["quality"], lambda v: game.set_setting("quality", v),
-                    text_scale=0.85)
-        y -= 0.07
-        self.toggles = {}
-        for i, (key, name) in enumerate((("show_fps", "Счётчик FPS"), ("invert_y", "Инверсия мыши Y"),
-                                         ("hitboxes", "Показывать хитбоксы"), ("fullscreen", "Полный экран"))):
-            x = -0.15 + (i % 2) * 0.31
-            yy = y - (i // 2) * 0.055
-            b = M.Btn("", P, (x, yy), (0.3, 0.045), text_scale=0.68, on_click=lambda k=key: self._toggle(k))
-            self.toggles[key] = (b, name)
-        self._refresh_toggles()
-        # справа: управление и сброс
-        R = M.Panel(self.root, (0.4, 0.06), (0.62, 0.62), alpha=0.9)
-        M.label("КЛАВИШИ", R, (-0.29, 0.28), 0.95, UI["cyan"], bold=True)
-        for i, (k, v) in enumerate(D.CONTROLS):
-            yy = 0.23 - i * 0.042
-            M.Chip(k, R, (-0.29, yy), UI["panel_hi"], UI["text"], h=0.03, scale=0.62, bold=True)
-            M.label(v, R, (-0.06, yy), 0.72, UI["text_dim"], origin=(-0.5, 0))
-        Z = M.Panel(self.root, (0.4, -0.35), (0.62, 0.16), alpha=0.9, border=UI["red"])
-        M.label("Опасная зона", Z, (-0.29, 0.05), 0.9, UI["red"], bold=True)
-        M.label("Удалить весь прогресс: птиц, перья, предметы и статистику.", Z, (-0.29, 0.015), 0.65, UI["text_dim"])
-        M.Btn("СБРОСИТЬ ПРОГРЕСС", Z, (0, -0.045), (0.34, 0.05), color="#2a0f1a", accent=UI["red"],
-              on_click=self._reset)
+        self.tab = tab if tab in dict(self.TABS) else "game"
+        self.ui = Entity(parent=self.root)
+        self.restart_note = False
+        self._build()
+
+    def get_state(self):
+        return {"tab": self.tab}
+
+    def set_state(self, st):
+        self.tab = st.get("tab", "game")
+        self._build()
+
+    def _set_tab(self, k):
+        self.tab = k
+        self._build()
+
+    def _build(self):
+        destroy(self.ui)
+        self.ui = Entity(parent=self.root)
+        a = ar()
+        x0 = -a / 2 + 0.03
+        cx = x0
+        for k, n in self.TABS:
+            sel = k == self.tab
+            lbl = M.label(n, self.ui, (cx, 0.385), 1.1, UI["text"] if sel else UI["text_mute"], origin=(-0.5, 0),
+                          bold=True, z=-0.03)
+            w = M.text_width(lbl)
+            b = M.Btn("", self.ui, (cx + w / 2, 0.385), (w + 0.02, 0.05), border=False,
+                      on_click=lambda k=k: self._set_tab(k), z=-0.01)
+            b.color = M.col(UI["bg"], 0.0)
+            b.highlight_color = M.col("#ffffff", 0.05)
+            b.pressed_color = M.col("#ffffff", 0.08)
+            if sel:
+                M.ui_rect(self.ui, (cx + w / 2, 0.357), (w, 0.004), UI["cyan"], 1.0, z=-0.03)
+            cx += w + 0.05
+        M.ui_rect(self.ui, (0, 0.352), (a, 0.0015), UI["border"], 0.7, z=-0.02)
+        getattr(self, "_tab_" + self.tab)()
+
+    # ── общие строки ─────────────────────────────────────────────────────
+    def _toggle_row(self, parent, x, y, w, key, name, note=""):
+        on = bool(self.game.save.settings.get(key))
+        b = M.Btn(f"{name}: {'ВКЛ' if on else 'ВЫКЛ'}", parent, (x + w / 2, y), (w, 0.044), text_scale=0.7,
+                  on_click=lambda: self._toggle(key), border=UI["green"] if on else UI["border"])
+        if note:
+            M.label(note, parent, (x + w + 0.012, y), 0.56, UI["text_mute"], origin=(-0.5, 0))
+        return b
 
     def _toggle(self, key):
         v = not bool(self.game.save.settings.get(key))
         self.game.set_setting(key, v)
-        self._refresh_toggles()
+        if key in ("gfx_vsync", "gfx_msaa"):
+            self.restart_note = True
+        self._build()
 
-    def _refresh_toggles(self):
-        st = self.game.save.settings
-        for key, (b, name) in self.toggles.items():
-            on = bool(st.get(key))
-            b.set_text(f"{name}: {'ВКЛ' if on else 'ВЫКЛ'}")
-            b.set_border(UI["green"] if on else UI["border"], 0.9)
+    def _set(self, key, v, rebuild=False):
+        self.game.set_setting(key, v)
+        if rebuild:
+            self._build()
+
+    # ── вкладки ──────────────────────────────────────────────────────────
+    def _tab_game(self):
+        g = self.game
+        st = g.save.settings
+        a = ar()
+        P = M.Panel(self.ui, (-a / 2 + 0.36, -0.03), (0.66, 0.7), alpha=0.9)
+        P.bg.collider = "box"
+        M.label("УПРАВЛЕНИЕ", P, (-0.3, 0.31), 0.95, UI["cyan"], bold=True)
+        M.UISlider("Чувствительность мыши", P, (-0.28, 0.24), 0.56, st["sensitivity"], 0.2, 3.0,
+                   on_change=lambda v: g.set_setting("sensitivity", v), fmt=lambda v: f"{v:.2f}")
+        M.UISlider("Тряска камеры", P, (-0.28, 0.165), 0.56, st["camera_shake"], 0, 1,
+                   on_change=lambda v: g.set_setting("camera_shake", v))
+        M.label("ИНТЕРФЕЙС", P, (-0.3, 0.085), 0.95, UI["cyan"], bold=True)
+        for i, (key, name) in enumerate((("invert_y", "Инверсия мыши Y"), ("show_fps", "Счётчик FPS"),
+                                         ("hitboxes", "Показывать хитбоксы"))):
+            self._toggle_row(P, -0.3, 0.03 - i * 0.055, 0.34, key, name)
+        Z = M.Panel(P, (0, -0.26), (0.6, 0.13), alpha=0.9, border=UI["red"])
+        M.label("Опасная зона", Z, (-0.28, 0.04), 0.85, UI["red"], bold=True)
+        M.label("Удалить весь прогресс: птиц, перья, предметы и статистику.", Z, (-0.28, 0.008), 0.6,
+                UI["text_dim"])
+        M.Btn("СБРОСИТЬ ПРОГРЕСС", Z, (0.15, -0.035), (0.26, 0.042), color="#2a0f1a", accent=UI["red"],
+              text_scale=0.75, on_click=self._reset)
+        R = M.Panel(self.ui, (a / 2 - 0.36, -0.03), (0.66, 0.7), alpha=0.9)
+        M.label("КЛАВИШИ", R, (-0.3, 0.31), 0.95, UI["cyan"], bold=True)
+        for i, (k, v) in enumerate(D.CONTROLS):
+            yy = 0.25 - i * 0.042
+            M.Chip(k, R, (-0.3, yy), UI["panel_hi"], UI["text"], h=0.03, scale=0.62, bold=True)
+            M.label(v, R, (-0.14, yy), 0.66, UI["text_dim"], origin=(-0.5, 0))
+
+    def _tab_gfx(self):
+        g = self.game
+        st = g.save.settings
+        a = ar()
+        P = M.Panel(self.ui, (0, -0.055), (min(a - 0.06, 1.5), 0.77), alpha=0.9)
+        P.bg.collider = "box"
+        pw = P.w
+        lx = -pw / 2 + 0.03
+        M.label("ПРЕДУСТАНОВКА", P, (lx, 0.295), 0.9, UI["cyan"], bold=True, origin=(-0.5, 0))
+        opts = [(k, D.QUALITY_PRESETS[k]["name"]) for k in D.QUALITY_ORDER]
+        cur = st.get("quality", "medium")
+        seg = M.Segmented(opts, P, (lx + 0.27, 0.295), 0.5, 0.046, cur if cur in D.QUALITY_PRESETS else None,
+                          lambda v: self._set("quality", v, True), text_scale=0.82)
+        if cur not in D.QUALITY_PRESETS:
+            for b in seg.buttons:
+                b.set_color(UI["panel_hi"])
+                b.set_border(UI["border"], 0.7)
+            M.Chip(D.QUALITY_NAMES["custom"], P, (lx + 0.785, 0.295), UI["amber"], "#0b1222", h=0.034, scale=0.7)
+        M.label("Предустановка задаёт все параметры ниже; любое ручное изменение — «Своя».", P,
+                (lx, 0.262), 0.6, UI["text_mute"])
+        # слайдеры — две колонки
+        sliders = [k for k in D.GFX_ORDER if D.GFX_LIMITS[k][3] not in ("bool", "choice")]
+        toggles = [k for k in D.GFX_ORDER if D.GFX_LIMITS[k][3] == "bool"]
+        when_txt = {"live": "", "battle": " · со след. боя", "restart": " · после перезапуска"}
+        colw = (pw - 0.09) / 2
+        for i, k in enumerate(sliders):
+            lo, hi, name, fmt, when = D.GFX_LIMITS[k]
+            col_, row = i % 2, i // 2
+            x = lx + col_ * (colw + 0.03)
+            y = 0.19 - row * 0.075
+            if fmt == "%":
+                f = (lambda v: f"{int(round(v * 100))}%")
+            elif fmt == "x":
+                f = (lambda v: f"x{v:.2f}")
+            else:
+                f = (lambda v, u=fmt: f"{int(round(v))} {u}")
+            M.UISlider(name + when_txt[when], P, (x, y), colw - 0.02, float(st.get(k, lo)), lo, hi,
+                       on_change=lambda v, k=k: self._gfx_changed(k, v), fmt=f)
+        y = 0.19 - ((len(sliders) + 1) // 2) * 0.075 + 0.02
+        M.label("ЭФФЕКТЫ", P, (lx, y), 0.85, UI["cyan"], bold=True)
+        y -= 0.045
+        tw = (pw - 0.09) / 2
+        for i, k in enumerate(toggles):
+            name, when = D.GFX_LIMITS[k][2], D.GFX_LIMITS[k][4]
+            col_, row = i % 2, i // 2
+            self._toggle_row(P, lx + col_ * (tw + 0.03), y - row * 0.052, tw * 0.72, k, name,
+                             when_txt[when].strip(" ·"))
+        y -= ((len(toggles) + 1) // 2) * 0.052 + 0.01
+        M.label("СГЛАЖИВАНИЕ И КАДРЫ", P, (lx, y), 0.85, UI["cyan"], bold=True)
+        y -= 0.05
+        M.label("MSAA", P, (lx, y), 0.7, UI["text_dim"], origin=(-0.5, 0))
+        M.Segmented([(v, n) for v, n in D.MSAA_OPTIONS], P, (lx + 0.08, y), 0.32, 0.04, int(st.get("gfx_msaa", 0)),
+                    lambda v: self._restart_set("gfx_msaa", v), text_scale=0.7)
+        M.label("Лимит FPS", P, (lx + 0.45, y), 0.7, UI["text_dim"], origin=(-0.5, 0))
+        M.Segmented([(v, n) for v, n in D.FPS_LIMIT_OPTIONS], P, (lx + 0.57, y), 0.42, 0.04,
+                    int(st.get("gfx_fps_limit", 0)), lambda v: self._set("gfx_fps_limit", v), text_scale=0.7)
+        self._toggle_row(P, lx + 1.03 if pw > 1.3 else lx, y if pw > 1.3 else y - 0.052, 0.22, "gfx_vsync",
+                         "V-Sync")
+        M.label("MSAA и V-Sync применяются после перезапуска игры.", P, (lx, -0.35), 0.62,
+                UI["amber"] if self.restart_note else UI["text_mute"])
+
+    def _gfx_changed(self, k, v):
+        before = self.game.save.settings.get("quality")
+        self.game.set_setting(k, v)
+        if self.game.save.settings.get("quality") != before:
+            self._build_later = True
+
+    def _restart_set(self, k, v):
+        self.restart_note = True
+        self._set(k, v, True)
+
+    def _tab_screen(self):
+        g = self.game
+        st = g.save.settings
+        P = M.Panel(self.ui, (0, 0.0), (0.9, 0.5), alpha=0.9)
+        lx = -0.42
+        M.label("РЕЖИМ ОКНА", P, (lx, 0.21), 0.95, UI["cyan"], bold=True)
+        M.Segmented(list(D.WINDOW_MODE_OPTIONS), P, (lx, 0.15), 0.84, 0.055, st.get("window_mode", "windowed"),
+                    lambda v: self._set("window_mode", v, True), text_scale=0.85)
+        import display as DSP
+        w, h = DSP.current_size()
+        mw, mh = DSP.monitor_rect()[2:4]
+        M.label(f"Сейчас: {w}×{h} · монитор {mw}×{mh}", P, (lx, 0.095), 0.7, UI["text_dim"])
+        notes = [
+            "Оконный — окно можно тянуть за край, интерфейс перестроится сам.",
+            "Без рамки — окно во весь экран без смены видеорежима: быстрое Alt+Tab.",
+            "Полный экран — эксклюзивный режим монитора.",
+            "Режим и размер окна сохраняются и больше не сбрасываются при смене экранов.",
+        ]
+        for i, n in enumerate(notes):
+            M.label("· " + n, P, (lx, 0.04 - i * 0.035), 0.62, UI["text_mute"])
+        M.Btn("Окно по умолчанию (1280×720)", P, (lx + 0.17, -0.19), (0.34, 0.045), text_scale=0.7,
+              on_click=self._default_window)
+
+    def _default_window(self):
+        g = self.game
+        g.save.settings["window_size"] = [1280, 720]
+        g.set_setting("window_mode", "windowed")
+        g._last_size = (1280, 720)
+        self._build()
+
+    def _tab_audio(self):
+        g = self.game
+        st = g.save.settings
+        P = M.Panel(self.ui, (0, 0.03), (0.7, 0.4), alpha=0.9)
+        P.bg.collider = "box"
+        M.label("ГРОМКОСТЬ", P, (-0.32, 0.16), 0.95, UI["cyan"], bold=True)
+        for i, (name, key) in enumerate((("Общая громкость", "master"), ("Музыка", "music"), ("Звуки", "sfx"))):
+            M.UISlider(name, P, (-0.3, 0.09 - i * 0.08), 0.6, st[key], 0, 1,
+                       on_change=lambda v, k=key: g.set_setting(k, v))
 
     def _reset(self):
         def step2():
@@ -1796,7 +2895,9 @@ class SettingsScreen:
                                               "Настройки останутся.", on_yes=step2, yes="СБРОСИТЬ", danger=True)
 
     def update(self, dt):
-        pass
+        if getattr(self, "_build_later", False) and not mouse.left:
+            self._build_later = False
+            self._build()
 
     def input(self, key):
         if key == "escape":
@@ -1815,9 +2916,9 @@ class AdminPanel:
         self.game = game
         self.root = Entity(parent=camera.ui, z=-0.7)
         fullscreen_rect(self.root, "#000000", 0.6, z=0.02, collider=True)
-        P = M.Panel(self.root, (0, 0), (0.72, 0.54), alpha=0.97, border=UI["magenta"])
-        M.label("АДМИН-ПАНЕЛЬ", P, (0, 0.25), 1.5, UI["magenta"], origin=(0, 0.5), bold=True)
-        M.label("Секретный жест принят. Для тестов и баловства.", P, (0, 0.19), 0.75, UI["text_dim"], origin=(0, 0.5))
+        P = M.Panel(self.root, (0, 0), (0.72, 0.6), alpha=0.97, border=UI["magenta"])
+        M.label("АДМИН-ПАНЕЛЬ", P, (0, 0.28), 1.5, UI["magenta"], origin=(0, 0.5), bold=True)
+        M.label("Секретный жест принят. Для тестов и баловства.", P, (0, 0.22), 0.75, UI["text_dim"], origin=(0, 0.5))
         s = game.save
         cur = s.selected
         acts = [
@@ -1829,13 +2930,34 @@ class AdminPanel:
             ("Макс. текущая птица", lambda: s.admin_max_bird(s.selected)),
             ("+1 000 опыта птице", lambda: s.admin_xp(s.selected, 1000)),
             ("Сбросить гарант", s.admin_reset_pity),
+            ("Hyper Bird +1 ч", self._hyper),
+            ("Звания: калибровка", self._calib),
         ]
         for i, (name, fn) in enumerate(acts):
             x = -0.17 + (i % 2) * 0.34
-            y = 0.11 - (i // 2) * 0.07
+            y = 0.12 - (i // 2) * 0.062
             M.Btn(name, P, (x, y), (0.32, 0.06), text_scale=0.8, accent=UI["magenta"],
                   on_click=lambda fn=fn, name=name: self._do(fn, name))
-        M.Btn("ЗАКРЫТЬ", P, (0, -0.215), (0.3, 0.055), on_click=game.close_admin, bold=True)
+        M.Btn("ЗАКРЫТЬ", P, (0, -0.25), (0.3, 0.055), on_click=game.close_admin, bold=True)
+
+    def _hyper(self):
+        s = self.game.save
+        import time as _t
+        s.data["hyper_until"] = max(s.data.get("hyper_until", 0.0), _t.time()) + D.HYPER["duration"]
+        s.mark()
+        return f"{D.HYPER['name']}: осталось {D.fmt_hms(s.hyper_left())}"
+
+    def _calib(self):
+        s = self.game.save
+        for m in ("comp", "wingman", "duel"):
+            st = s.rank_state(m)
+            if st.get("played", 0) < D.RANK_CALIBRATION:
+                st.update({"played": D.RANK_CALIBRATION, "wins": 2, "rank": 6, "rp": 30})
+        pr = s.rank_state("premier")
+        if pr.get("played", 0) < D.ELO_CALIBRATION:
+            pr.update({"played": D.ELO_CALIBRATION, "wins": 2, "elo": 1200, "best": 1200})
+        s.mark()
+        return "Калибровка званий и Эло пропущена"
 
     def _do(self, fn, name):
         res = fn()

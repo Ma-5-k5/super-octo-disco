@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — data.py
+BIRD GAME 3 v3.9 — data.py
 Чистые данные и формулы игры. Без импорта Ursina.
 
 Содержимое:
@@ -11,9 +11,11 @@ BIRD GAME 3 v3.8 — data.py
   • 22 птицы: статы, цвета, форма модели, лор, способности, пассивки, скины, эволюции
   • звёзды, уровни, перья-предметы, мутаген, формулы прокачки
   • яйца, редкости, пити-счётчики, бросок яйца, дубликаты
-  • 6 карт, 4 режима, 3 сложности, зона, волны, лётная физика
+  • 9 карт, категории «Обычный» / «Соревновательный» / «Тренировка»,
+    8 под-режимов, звания, Премьер-рейтинг, Hyper Bird, события хаоса
+  • 3 сложности, зона, волны, лётная физика
   • ломающиеся объекты, пикапы, награды за бой, подсказки
-  • имена ботов, новости, советы загрузки, пресеты качества
+  • имена ботов, новости, советы загрузки, пресеты и тонкие настройки графики
 """
 
 import random
@@ -23,9 +25,9 @@ import random
 # ═══════════════════════════════════════════════════════════════════════════
 
 GAME_TITLE = "BIRD GAME 3"
-VERSION = "3.8"
-VERSION_FULL = "v3.8"
-SAVE_VERSION = 4  # версия схемы save.json (миграции — в save.py)
+VERSION = "3.9"
+VERSION_FULL = "v3.9"
+SAVE_VERSION = 5  # версия схемы save.json (миграции — в save.py)
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  ПАЛИТРА ИНТЕРФЕЙСА
@@ -1681,10 +1683,10 @@ BREAKABLE_RESPAWN = 40.0   # сек — ящики восстанавливаю�
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  КАРТЫ (6)
+#  КАРТЫ (9)
 # ═══════════════════════════════════════════════════════════════════════════
 
-MAP_ORDER = ["city", "canyon", "night", "depot", "lake", "mirage"]
+MAP_ORDER = ["city", "canyon", "night", "depot", "lake", "mirage", "pump", "crossing", "heatline"]
 
 MAPS = {
     "city": {
@@ -1699,7 +1701,7 @@ MAPS = {
                 "avenue_width": 22.0, "statue": "phoenix_gold", "roof_props": True,
                 "antennas": True, "water_towers": 6},
         "breakables": {"crate": 14, "barrel": 8, "tv": 6}, "pickups": 16,
-        "modes": ["br", "duel", "waves"],
+        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
     },
     "canyon": {
         "name": "Каньон Каркуш", "icon": "🏜️",
@@ -1713,7 +1715,7 @@ MAPS = {
                 "oases": 3, "palms": 34, "rocks": 40, "statue": "crow_stone", "noise_scale": 0.025,
                 "noise_amp": 6.0},
         "breakables": {"crate": 12, "barrel": 10, "tv": 4}, "pickups": 16,
-        "modes": ["br", "duel", "waves"],
+        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
     },
     "night": {
         "name": "Неоновая Чаща", "icon": "🌲",
@@ -1727,7 +1729,7 @@ MAPS = {
                 "mushroom_colors": ["#22d3ee", "#f472b6", "#a3e635", "#c084fc"],
                 "stars": 350, "moon": True, "rocks": 30, "noise_scale": 0.03, "noise_amp": 4.0},
         "breakables": {"crate": 12, "barrel": 8, "tv": 6}, "pickups": 16,
-        "modes": ["br", "duel", "waves"],
+        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
     },
     "depot": {
         "name": "Депо Магистраль", "icon": "🚆",
@@ -1743,7 +1745,7 @@ MAPS = {
                 "wagon_len": 14.0, "lamps": 18, "fence": True, "station": True,
                 "signals": 8, "containers": 10},
         "breakables": {"crate": 16, "barrel": 10, "tv": 4}, "pickups": 16,
-        "modes": ["br", "duel", "waves"],
+        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
     },
     "lake": {
         "name": "Озеро Туманов", "icon": "🌫️",
@@ -1758,12 +1760,12 @@ MAPS = {
                 "pylon_height": 22.0, "wires_perch": True, "wires_shock": False, "reeds": 60,
                 "noise_scale": 0.02, "noise_amp": 3.0},
         "breakables": {"crate": 12, "barrel": 8, "tv": 5}, "pickups": 16,
-        "modes": ["br", "duel", "waves"],
+        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
     },
     "mirage": {
         "name": "Миражск", "icon": "🕌",
         "desc": "Пустынный городок: площадь с колодцем, дворец визиря, крытый базар, "
-                "галереи арок и старые телевизоры в лавках. Единственная арена командных боёв 5×5.",
+                "галереи арок и старые телевизоры в лавках. Арена соревновательных матчей.",
         "radius": 95.0, "ceiling": 55.0,
         "sky_top": "#0ea5e9", "sky_bottom": "#fef3c7", "fog": "#f1d9b0", "fog_density": 0.005,
         "ground": "#d6b98c", "light": "#fff7e6", "ambient": "#9a8466", "sun_dir": (-0.5, -1.0, -0.3),
@@ -1784,7 +1786,51 @@ MAPS = {
             "wall_height": (6.0, 14.0), "team_spawns": {"A": (0, 74), "B": (0, -74)},
         },
         "breakables": {"crate": 12, "barrel": 8, "tv": 10}, "pickups": 14,
-        "modes": ["team"],
+        "modes": ["comp", "wingman", "duel", "premier"],
+    },
+    # ── карты «Плана Хот-Спот»: симметричные базы на севере и юге, точки в центре
+    "pump": {
+        "name": "Водокачка", "icon": "🗼",
+        "desc": "Заводской двор, одна точка под огромной водонапорной башней. Кто держит башню — держит матч.",
+        "radius": 80.0, "ceiling": 60.0,
+        "sky_top": "#0284c7", "sky_bottom": "#e0f2fe", "fog": "#c7dbe8", "fog_density": 0.005,
+        "ground": "#4b5320", "light": "#fff7e6", "ambient": "#6b7a86", "sun_dir": (0.4, -1.0, 0.35),
+        "palette": ["#7f1d1d", "#92400e", "#57534e", "#1e3a8a", "#3f3f46", "#365314"],
+        "particles": "dust", "particle_color": "#fef3c7", "time": "day",
+        "gen": {"points": [{"id": "A", "name": "Башня", "pos": (0.0, 0.0), "r": 11.0}],
+                "team_spawns": {"A": (0, 64), "B": (0, -64)}, "noise_scale": 0.02, "noise_amp": 1.2},
+        "breakables": {"crate": 10, "barrel": 10, "tv": 2}, "pickups": 12,
+        "modes": ["hotspot"], "points": 1,
+    },
+    "crossing": {
+        "name": "Переправа", "icon": "🌉",
+        "desc": "Сухое русло делит карту пополам. Две точки — на старом каменном и на железном мосту.",
+        "radius": 92.0, "ceiling": 62.0,
+        "sky_top": "#1d4ed8", "sky_bottom": "#fde68a", "fog": "#d6c7a1", "fog_density": 0.005,
+        "ground": "#6b7a3a", "light": "#fff1d6", "ambient": "#7a7058", "sun_dir": (-0.5, -1.0, 0.25),
+        "palette": ["#a8a29e", "#78716c", "#57534e", "#b45309", "#15803d"],
+        "particles": "dust", "particle_color": "#fde68a", "time": "day",
+        "gen": {"points": [{"id": "A", "name": "Каменный мост", "pos": (-38.0, 0.0), "r": 9.0},
+                           {"id": "B", "name": "Железный мост", "pos": (38.0, 0.0), "r": 9.0}],
+                "team_spawns": {"A": (0, 74), "B": (0, -74)}, "river_width": 22.0, "river_depth": 7.0,
+                "water": "#3b7a9a", "trees": 40, "noise_scale": 0.025, "noise_amp": 2.0},
+        "breakables": {"crate": 12, "barrel": 8, "tv": 3}, "pickups": 14,
+        "modes": ["hotspot"], "points": 2,
+    },
+    "heatline": {
+        "name": "Теплотрасса", "icon": "🏭",
+        "desc": "Зимний микрорайон: трубы теплотрассы, гаражи и панельки. Три точки — A, B и C.",
+        "radius": 100.0, "ceiling": 60.0,
+        "sky_top": "#64748b", "sky_bottom": "#e2e8f0", "fog": "#cbd5e1", "fog_density": 0.009,
+        "ground": "#e5edf5", "light": "#f8fafc", "ambient": "#7b8aa0", "sun_dir": (0.3, -1.0, 0.5),
+        "palette": ["#94a3b8", "#cbd5e1", "#a1a1aa", "#b45309", "#0f766e", "#7c2d12"],
+        "particles": "snow", "particle_color": "#ffffff", "time": "overcast",
+        "gen": {"points": [{"id": "A", "name": "Котельная", "pos": (-46.0, 4.0), "r": 9.0},
+                           {"id": "B", "name": "Гаражи", "pos": (0.0, 0.0), "r": 9.0},
+                           {"id": "C", "name": "Ворота трубы", "pos": (46.0, -4.0), "r": 9.0}],
+                "team_spawns": {"A": (0, 82), "B": (0, -82)}, "noise_scale": 0.02, "noise_amp": 1.5},
+        "breakables": {"crate": 14, "barrel": 8, "tv": 6}, "pickups": 16,
+        "modes": ["hotspot"], "points": 3,
     },
 }
 
@@ -1797,30 +1843,257 @@ def maps_for_mode(mode_id):
 #  РЕЖИМЫ И СЛОЖНОСТИ
 # ═══════════════════════════════════════════════════════════════════════════
 
-MODE_ORDER = ["br", "duel", "waves", "team"]
+MODE_ORDER = ["br", "carpet", "hotspot", "comp", "wingman", "duel", "premier", "waves"]
 
 MODES = {
+    # ── ОБЫЧНЫЙ: на интерес, полный хаос
     "br": {
-        "name": "Баттл-рояль", "icon": "👑", "players": 12, "teams": 0, "zone": True,
-        "desc": "12 птиц, сужающаяся красная зона. Остаётся только один.",
+        "name": "Баттл-Рояль", "short": "Баттл-Рояль", "icon": "👑", "cat": "casual",
+        "players": 12, "teams": 0, "zone": "br", "chaos": True,
+        "desc": "Обычная королевская битва: 12 птиц, сужающаяся красная зона, остаётся одна.",
+        "reward_base": 40, "win_bonus": 60,
+    },
+    "carpet": {
+        "name": "План «Ковёр»", "short": "Ковёр", "icon": "🧶", "cat": "casual",
+        "players": 10, "teams": 0, "zone": "br", "chaos": True, "no_flight": True,
+        "desc": "Полный запрет полётов — только ходьба по поверхности. Пингвины и киви здесь короли: "
+                "+15% здоровья и урона, +10% скорости.",
+        "reward_base": 40, "win_bonus": 60,
+        "ground_bonus": {"hp_mul": 1.15, "dmg_mul": 1.15, "spd_mul": 1.10},
+    },
+    "hotspot": {
+        "name": "План «Хот-Спот»", "short": "Хот-Спот", "icon": "📍", "cat": "casual",
+        "players": 10, "teams": 2, "zone": None, "chaos": True, "hotspot": True,
+        "respawn": 5.0, "time_limit": 180.0,
+        "desc": "5×5, удержание точек на особых картах (1, 2 или 3 точки). Побеждает команда, "
+                "дольше всех державшая точки. Возрождение на базе через 5 секунд.",
+        "reward_base": 45, "win_bonus": 60,
+    },
+    # ── СОРЕВНОВАТЕЛЬНЫЙ: на звания и рейтинг, только с Hyper Bird
+    "comp": {
+        "name": "Соревновательный", "short": "Соревновательный", "icon": "🏆", "cat": "competitive",
+        "players": 10, "teams": 2, "zone": "round", "rounds": 4, "halftime": True, "round_time": 80.0,
+        "ranked": "rank",
+        "desc": "Классика 5×5 по раундам: до 4 побед, смена сторон в перерыве. Победы поднимают звание.",
+        "reward_base": 50, "win_bonus": 80,
+    },
+    "wingman": {
+        "name": "Напарники", "short": "Напарники", "icon": "🤜", "cat": "competitive",
+        "players": 4, "teams": 2, "zone": "round", "rounds": 4, "halftime": True, "round_time": 65.0,
+        "ranked": "rank",
+        "desc": "2×2 по раундам, до 4 побед. Отдельное звание для напарников.",
         "reward_base": 40, "win_bonus": 60,
     },
     "duel": {
-        "name": "Дуэль 1×1", "icon": "⚔️", "players": 2, "teams": 0, "zone": True,
-        "sudden_death": 75.0,
-        "desc": "Один на один. Через 75 секунд — внезапная смерть: зона схлопывается.",
-        "reward_base": 30, "win_bonus": 45,
+        "name": "Дуэль", "short": "Дуэль", "icon": "⚔️", "cat": "competitive",
+        "players": 2, "teams": 2, "zone": "round", "rounds": 3, "halftime": False, "round_time": 45.0,
+        "duel_arena": 0.55, "ranked": "rank",
+        "desc": "1×1 по раундам, до 3 побед. В каждом раунде после 45 секунд — внезапная смерть.",
+        "reward_base": 35, "win_bonus": 50,
     },
+    "premier": {
+        "name": "Премьер", "short": "Премьер", "icon": "💎", "cat": "competitive",
+        "players": 10, "teams": 2, "zone": "round", "rounds": 5, "halftime": True, "round_time": 85.0,
+        "ranked": "elo",
+        "desc": "5×5 до 5 побед на рейтинг Эло вместо звания. Принято считать важнейшим режимом.",
+        "reward_base": 60, "win_bonus": 100,
+    },
+    # ── ТРЕНИРОВКА
     "waves": {
-        "name": "Нашествие", "icon": "🌊", "players": 1, "teams": 0, "zone": False,
+        "name": "Нашествие", "short": "Нашествие", "icon": "🌊", "cat": "practice",
+        "players": 1, "teams": 0, "zone": None,
         "desc": "Волны врагов всё злее, каждые 5 волн — босс. Держитесь сколько сможете.",
         "reward_base": 25, "win_bonus": 0,
     },
-    "team": {
-        "name": "Командный 5×5", "icon": "🤝", "players": 10, "teams": 2, "zone": True,
-        "desc": "Пять на пять в Миражске. Без возрождений — после гибели следите за союзниками.",
-        "reward_base": 40, "win_bonus": 60, "zone_after": 120.0,
-    },
+}
+
+MODE_CATEGORIES = [
+    {"id": "casual", "name": "ОБЫЧНЫЙ", "icon": "🎉",
+     "desc": "Игра на интерес и чтобы расслабиться: события хаоса, перьепады, метеориты. Без рейтинга.",
+     "modes": ["br", "carpet", "hotspot"]},
+    {"id": "competitive", "name": "СОРЕВНОВАТЕЛЬНЫЙ", "icon": "🏆",
+     "desc": "Серьёзная игра на звания и Эло. Только для владельцев статуса Hyper Bird.",
+     "modes": ["comp", "wingman", "duel", "premier"], "hyper": True},
+    {"id": "practice", "name": "ТРЕНИРОВКА", "icon": "🎯",
+     "desc": "Волны ботов — отработать птицу без риска для звания.",
+     "modes": ["waves"]},
+]
+CATEGORY_BY_ID = {c["id"]: c for c in MODE_CATEGORIES}
+
+
+def mode_category(mode_id):
+    return MODES.get(mode_id, MODES["br"])["cat"]
+
+
+def is_team_mode(mode_id):
+    return MODES.get(mode_id, {}).get("teams", 0) > 0
+
+
+def is_round_mode(mode_id):
+    return MODES.get(mode_id, {}).get("zone") == "round"
+
+
+# ── Hyper Bird: аналог прайм-статуса, подписка за перья ─────────────────────
+HYPER = {
+    "name": "Hyper Bird", "icon": "⚡", "price": 1000, "duration": 3600.0, "color": "#facc15",
+    "feather_bonus": 0.10,
+    "perks": ["Доступ к Соревновательному, Напарникам, Дуэли и Премьеру",
+              "Звания и рейтинг Эло", "+10% перьев за любой бой", "Золотой значок в ангаре"],
+}
+
+
+def fmt_hms(seconds):
+    seconds = max(0, int(seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s_ = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s_:02d}" if h else f"{m}:{s_:02d}"
+
+
+# ── Звания (Соревновательный, Напарники, Дуэль) ───────────────────────────────
+RANKS = [
+    ("Птенец I", "#a8a29e"), ("Птенец II", "#a8a29e"), ("Птенец III", "#a8a29e"),
+    ("Слёток I", "#94a3b8"), ("Слёток II", "#94a3b8"), ("Слёток III", "#94a3b8"),
+    ("Перелётный I", "#60a5fa"), ("Перелётный II", "#60a5fa"), ("Перелётный III", "#60a5fa"),
+    ("Сокол-страж", "#34d399"), ("Сокол-мастер", "#34d399"), ("Ястреб-ас", "#2dd4bf"),
+    ("Орёл I", "#a78bfa"), ("Орёл II", "#a78bfa"), ("Королевский Беркут", "#f472b6"),
+    ("Верховный Феникс", "#fb923c"), ("Глобальный Альбатрос", "#facc15"),
+]
+RANK_CALIBRATION = 3            # матчей до первого звания
+RANK_GAIN = (28, 38)            # очков за победу (+ бонус за разницу раундов)
+RANK_LOSS = (18, 26)            # очков за поражение
+
+
+def rank_info(state):
+    """state: {"rank", "rp", "played"} → (название, цвет, текст прогресса)."""
+    if state.get("played", 0) < RANK_CALIBRATION:
+        n = state.get("played", 0)
+        return "Без звания", "#64748b", f"Калибровка {n}/{RANK_CALIBRATION}"
+    r = int(clamp(state.get("rank", 0), 0, len(RANKS) - 1))
+    name, c = RANKS[r]
+    if r == len(RANKS) - 1:
+        return name, c, "Высшее звание"
+    return name, c, f"{int(state.get('rp', 0))}/100 до повышения"
+
+
+def rank_difficulty(state):
+    r = state.get("rank", 3) if state.get("played", 0) >= RANK_CALIBRATION else 3
+    if r < 5:
+        return "easy"
+    if r < 11:
+        return "normal"
+    return "hard"
+
+
+def rank_update(state, won, rounds_for, rounds_against, rng=None):
+    """Изменить звание после матча. Возвращает (новое состояние, список сообщений)."""
+    rng = rng or random
+    st = dict(state)
+    msgs = []
+    st["played"] = st.get("played", 0) + 1
+    st["wins"] = st.get("wins", 0) + (1 if won else 0)
+    if st["played"] <= RANK_CALIBRATION:
+        if st["played"] == RANK_CALIBRATION:
+            st["rank"] = 2 + st["wins"] * 2
+            st["rp"] = 30
+            msgs.append(f"Калибровка завершена: звание «{RANKS[st['rank']][0]}»")
+        return st, msgs
+    diff = abs(rounds_for - rounds_against)
+    if won:
+        st["rp"] = st.get("rp", 0) + rng.randint(*RANK_GAIN) + diff * 3
+        while st["rp"] >= 100 and st["rank"] < len(RANKS) - 1:
+            st["rp"] -= 100
+            st["rank"] += 1
+            msgs.append(f"Повышение звания: «{RANKS[st['rank']][0]}»!")
+        if st["rank"] == len(RANKS) - 1:
+            st["rp"] = min(st["rp"], 100)
+    else:
+        st["rp"] = st.get("rp", 0) - rng.randint(*RANK_LOSS) - diff * 2
+        if st["rp"] < 0:
+            if st["rank"] > 0:
+                st["rank"] -= 1
+                st["rp"] += 100
+                msgs.append(f"Звание понижено: «{RANKS[st['rank']][0]}»")
+            else:
+                st["rp"] = 0
+    return st, msgs
+
+
+def new_rank_state():
+    return {"rank": 0, "rp": 0, "played": 0, "wins": 0}
+
+
+# ── Премьер: рейтинг Эло ────────────────────────────────────────────────────
+ELO_START = 1000
+ELO_K = 56
+ELO_CALIBRATION = 3
+ELO_TIERS = [(0, "#9ca3af"), (1000, "#7dd3fc"), (1500, "#3b82f6"), (2000, "#a855f7"),
+             (2500, "#ec4899"), (3000, "#ef4444"), (3500, "#fbbf24")]
+
+
+def elo_color(elo):
+    c = ELO_TIERS[0][1]
+    for lo, col in ELO_TIERS:
+        if elo >= lo:
+            c = col
+    return c
+
+
+def elo_info(state):
+    if state.get("played", 0) < ELO_CALIBRATION:
+        return "- - - -", "#64748b", f"Калибровка {state.get('played', 0)}/{ELO_CALIBRATION}"
+    e = int(state.get("elo", ELO_START))
+    best = int(state.get("best", e))
+    return f"{e:,}".replace(",", " "), elo_color(e), f"Лучший: {best:,}".replace(",", " ")
+
+
+def elo_difficulty(state):
+    e = state.get("elo", ELO_START)
+    if e < 1300:
+        return "easy"
+    if e < 2200:
+        return "normal"
+    return "hard"
+
+
+def elo_update(state, won, rounds_for, rounds_against, rng=None):
+    """Эло против виртуального рейтинга команды соперников."""
+    rng = rng or random
+    st = dict(state)
+    me = st.get("elo", ELO_START)
+    opp = me + rng.uniform(-160, 160)
+    exp = 1.0 / (1.0 + 10 ** ((opp - me) / 400.0))
+    delta = ELO_K * ((1.0 if won else 0.0) - exp) + (rounds_for - rounds_against) * 2
+    if st.get("played", 0) < ELO_CALIBRATION:
+        delta *= 2.0
+    delta = int(round(delta))
+    if won:
+        delta = max(delta, 8)
+    else:
+        delta = min(delta, -8)
+    st["elo"] = int(max(0, me + delta))
+    st["played"] = st.get("played", 0) + 1
+    st["wins"] = st.get("wins", 0) + (1 if won else 0)
+    st["best"] = max(st.get("best", 0), st["elo"]) if st["played"] >= ELO_CALIBRATION else st.get("best", 0)
+    msgs = []
+    if st["played"] == ELO_CALIBRATION:
+        msgs.append(f"Рейтинг Премьера открыт: {st['elo']}")
+    elif st["played"] > ELO_CALIBRATION:
+        msgs.append(f"Рейтинг Премьера: {st['elo']} ({'+' if delta >= 0 else ''}{delta})")
+    return st, msgs, delta
+
+
+def new_elo_state():
+    return {"elo": ELO_START, "played": 0, "wins": 0, "best": 0}
+
+
+# ── События хаоса (только «Обычный») ─────────────────────────────────────────
+CHAOS = {"first": 25.0, "every": (28.0, 40.0)}
+CHAOS_EVENTS = {
+    "feather_rain": {"name": "ПЕРЬЕПАД!", "sub": "С неба сыплются перья — собирайте", "color": "#fbbf24"},
+    "med_rain":     {"name": "АПТЕЧНЫЙ ДОЖДЬ", "sub": "Аптечки по всей карте", "color": "#4ade80"},
+    "tailwind":     {"name": "ПОПУТНЫЙ ВЕТЕР", "sub": "Все быстрее на 8 секунд", "color": "#22d3ee"},
+    "frenzy":       {"name": "БЕЗУМИЕ", "sub": "Перезарядка сброшена, ярость у всех", "color": "#f43f5e"},
+    "meteors":      {"name": "МЕТЕОРИТЫ!", "sub": "Смотрите на красные круги", "color": "#fb923c"},
 }
 
 TEAM_NAMES = {"A": "Сизари", "B": "Каркуны"}
@@ -1861,10 +2134,8 @@ ZONE = {
     # фазы баттл-рояля: (ожидание, сужение, доля от радиуса карты)
     "phases_br": [(25.0, 25.0, 0.72), (18.0, 22.0, 0.48), (14.0, 18.0, 0.28),
                   (10.0, 15.0, 0.12), (8.0, 14.0, 0.0)],
-    # командный режим: после zone_after
-    "phases_team": [(0.0, 30.0, 0.55), (10.0, 25.0, 0.25), (8.0, 20.0, 0.0)],
-    # дуэль: внезапная смерть
-    "phases_duel": [(0.0, 18.0, 0.0)],
+    # раунд соревновательного режима: после round_time — схлопывание
+    "phases_round": [(0.0, 22.0, 0.0)],
     "final_phase_from": 3,   # индекс фазы, с которой — «финальная зона» (климакс музыки)
 }
 
@@ -2040,9 +2311,10 @@ CONTROLS = [
 # ═══════════════════════════════════════════════════════════════════════════
 
 def battle_rewards(mode, difficulty, place, total, kills, damage, won,
-                   wave=0, picked_feathers=0, mods=None):
+                   wave=0, picked_feathers=0, mods=None, rounds_won=0, capture_pct=0.0, hyper=False):
     """
     Награды за бой. mods — модификаторы птицы игрока (bird_mods).
+    rounds_won — выигранные раунды (соревновательные), capture_pct — доля удержания точек (Хот-Спот).
     Возвращает dict: feathers, xp (личный опыт птицы), sp, breakdown (список строк).
     """
     mods = mods or MOD_DEFAULTS
@@ -2059,7 +2331,7 @@ def battle_rewards(mode, difficulty, place, total, kills, damage, won,
     if df:
         bd.append(("Урон", df))
     f += kf + df
-    if mode in ("br",) and total > 1:
+    if mode in ("br", "carpet") and total > 1:
         pf = int(round((total - place) / (total - 1) * 60))
         if pf:
             bd.append((f"Место {place}/{total}", pf))
@@ -2069,6 +2341,15 @@ def battle_rewards(mode, difficulty, place, total, kills, damage, won,
         if wf:
             bd.append((f"Волн: {wave}", wf))
         f += wf
+    if rounds_won:
+        rf = rounds_won * 8
+        bd.append((f"Раундов: {rounds_won}", rf))
+        f += rf
+    if capture_pct > 0:
+        cf = int(round(capture_pct * 50))
+        if cf:
+            bd.append((f"Удержание {int(round(capture_pct * 100))}%", cf))
+        f += cf
     if won and md["win_bonus"]:
         bd.append(("Победа", md["win_bonus"]))
         f += md["win_bonus"]
@@ -2076,9 +2357,14 @@ def battle_rewards(mode, difficulty, place, total, kills, damage, won,
         bd.append(("Подобрано", picked_feathers))
         f += picked_feathers
 
+    if hyper:
+        hb = int(round(f * HYPER["feather_bonus"]))
+        if hb:
+            bd.append((f"{HYPER['name']} +{int(HYPER['feather_bonus'] * 100)}%", hb))
+        f += hb
     feathers = int(round(f * rm * mods["feather_mul"]))
-    xp = 20 + kills * 8 + damage * 0.08 + (25 if won else 0) + wave * 10
-    if mode == "br" and total > 1:
+    xp = 20 + kills * 8 + damage * 0.08 + (25 if won else 0) + wave * 10 + rounds_won * 6
+    if mode in ("br", "carpet") and total > 1:
         xp += (total - place) * 2
     xp = int(round(xp * rm * mods["xp_mul"]))
     sp = 10 + kills * 4 + (20 if won else 0) + wave * 5
@@ -2096,6 +2382,12 @@ STARTING_SP = 0
 STARTING_ITEMS = {"feather_silver": 0}
 
 NEWS = [
+    ("v3.9", "Новый экран «Играть»: Обычный, Соревновательный и Тренировка, выбор нескольких карт."),
+    ("v3.9", "Соревновательный, Напарники, Дуэль и Премьер — звания и Эло со статусом ⚡ Hyper Bird."),
+    ("v3.9", "План «Ковёр»: полёты запрещены. Пингвины и киви наконец-то в своей стихии."),
+    ("v3.9", "План «Хот-Спот»: удержание точек на новых картах Водокачка, Переправа и Теплотрасса."),
+    ("v3.9", "Окно больше не выпадает из полноэкранного режима, а интерфейс подстраивается под размер."),
+    ("v3.9", "Тонкие настройки графики, установщик и заметно больше FPS."),
     ("v3.8", "Маги прилетели! Какаду и Сыч осваивают звуковую и лунную магию."),
     ("v3.8", "Жар-Птица перешла в класс Магов и получила скин «Холод 🥶»."),
     ("v3.8", "Эволюция через 🧬 Мутаген больше не сбрасывает звёзды и уровни."),
@@ -2115,7 +2407,11 @@ LOADING_TIPS = [
     "Маг метит врагов Аркан-сдвигом: по меченым +25% урона.",
     "Яд трясёт камеру и снижает подъёмную силу — держитесь выше.",
     "Мороз замедляет на 40%. Колибри об этом знает и пользуется.",
-    "В командном режиме после гибели жмите ПРОБЕЛ — следующий союзник.",
+    "В командных режимах после гибели жмите ПРОБЕЛ — следующий союзник.",
+    "Хот-Спот: стойте в круге точки — без врагов рядом она перекрашивается в ваш цвет.",
+    "План «Ковёр»: прыжок — ПРОБЕЛ. Летать нельзя никому, даже орлу.",
+    "Hyper Bird открывает рейтинговые режимы и даёт +10% перьев за каждый бой.",
+    "В Премьере рейтинг Эло растёт быстрее, если выигрывать с большим отрывом по раундам.",
     "Звезда открывает новый слот способности: ★1 ЛКМ … ★6 F.",
     "Перья-предметы для звёзд продаются в магазине.",
     "Эволюция требует 50 ур., ★6 и Мутаген. Звёзды не сбрасываются.",
@@ -2132,14 +2428,82 @@ ADMIN_GESTURE_TIMEOUT = 4.0  # весь жест должен уложиться
 
 QUALITY_ORDER = ["low", "medium", "high"]
 
-QUALITY_PRESETS = {
-    "low":    {"name": "Низкое",  "particles": 0.35, "decor": 0.5, "view_dist": 160.0,
-               "shadows": False, "fog_mul": 1.3, "bots_lod": 40.0},
-    "medium": {"name": "Среднее", "particles": 0.7,  "decor": 0.8, "view_dist": 240.0,
-               "shadows": False, "fog_mul": 1.0, "bots_lod": 70.0},
-    "high":   {"name": "Высокое", "particles": 1.0,  "decor": 1.0, "view_dist": 340.0,
-               "shadows": True,  "fog_mul": 0.85, "bots_lod": 120.0},
+# Тонкие настройки графики: ключ → (мин, макс, подпись, формат/варианты, применяется)
+#   live    — сразу, в т.ч. в бою
+#   battle  — со следующего боя
+#   restart — после перезапуска игры
+GFX_LIMITS = {
+    "gfx_view_dist":  (120.0, 420.0, "Дальность прорисовки", "м", "live"),
+    "gfx_particles":  (0.0, 1.0, "Частицы и эффекты", "%", "live"),
+    "gfx_decor":      (0.3, 1.0, "Детализация мира", "%", "battle"),
+    "gfx_fog":        (0.5, 1.6, "Плотность тумана", "x", "live"),
+    "gfx_bird_lod":   (30.0, 160.0, "Анимация дальних птиц", "м", "live"),
+    "gfx_plates":     (25.0, 120.0, "Таблички с именами", "м", "live"),
+    "gfx_ambient":    (0, 1, "Атмосфера (пыль, светлячки, снег)", "bool", "live"),
+    "gfx_bird_fx":    (0, 1, "Свечение и частицы скинов", "bool", "battle"),
+    "gfx_wind":       (0, 1, "Линии скорости", "bool", "live"),
+    "gfx_dmg_numbers": (0, 1, "Цифры урона", "bool", "live"),
+    "gfx_msaa":       (0, 8, "Сглаживание MSAA", "choice", "restart"),
 }
+GFX_ORDER = ["gfx_view_dist", "gfx_particles", "gfx_decor", "gfx_fog", "gfx_bird_lod", "gfx_plates",
+             "gfx_ambient", "gfx_bird_fx", "gfx_wind", "gfx_dmg_numbers", "gfx_msaa"]
+MSAA_OPTIONS = [(0, "Выкл"), (2, "2x"), (4, "4x"), (8, "8x")]
+FPS_LIMIT_OPTIONS = [(0, "Нет"), (30, "30"), (60, "60"), (120, "120"), (144, "144"), (240, "240")]
+WINDOW_MODE_OPTIONS = [("windowed", "Оконный"), ("borderless", "Без рамки"), ("fullscreen", "Полный экран")]
+
+QUALITY_PRESETS = {
+    "low":    {"name": "Низкие", "gfx": {
+        "gfx_view_dist": 180.0, "gfx_particles": 0.35, "gfx_decor": 0.5, "gfx_fog": 1.3, "gfx_bird_lod": 40.0,
+        "gfx_plates": 50.0, "gfx_ambient": False, "gfx_bird_fx": False, "gfx_wind": True,
+        "gfx_dmg_numbers": True, "gfx_msaa": 0}},
+    "medium": {"name": "Средние", "gfx": {
+        "gfx_view_dist": 260.0, "gfx_particles": 0.7, "gfx_decor": 0.8, "gfx_fog": 1.0, "gfx_bird_lod": 70.0,
+        "gfx_plates": 75.0, "gfx_ambient": True, "gfx_bird_fx": True, "gfx_wind": True,
+        "gfx_dmg_numbers": True, "gfx_msaa": 0}},
+    "high":   {"name": "Высокие", "gfx": {
+        "gfx_view_dist": 380.0, "gfx_particles": 1.0, "gfx_decor": 1.0, "gfx_fog": 0.85, "gfx_bird_lod": 120.0,
+        "gfx_plates": 100.0, "gfx_ambient": True, "gfx_bird_fx": True, "gfx_wind": True,
+        "gfx_dmg_numbers": True, "gfx_msaa": 4}},
+}
+QUALITY_NAMES = {"low": "Низкие", "medium": "Средние", "high": "Высокие", "custom": "Своя"}
+
+
+def graphics(settings):
+    """Итоговые параметры графики из настроек (пресет + ручные правки)."""
+    q = settings.get("quality", "medium") if settings else "medium"
+    base = dict(QUALITY_PRESETS.get(q if q in QUALITY_PRESETS else "medium")["gfx"])
+    if settings:
+        for k in GFX_ORDER:
+            if k in settings and settings[k] is not None:
+                base[k] = settings[k]
+    return {
+        "particles": float(base["gfx_particles"]),
+        "decor": float(base["gfx_decor"]),
+        "view_dist": float(base["gfx_view_dist"]),
+        "fog_mul": float(base["gfx_fog"]),
+        "bots_lod": float(base["gfx_bird_lod"]),
+        "plate_dist": float(base["gfx_plates"]),
+        "ambient": bool(base["gfx_ambient"]),
+        "bird_fx": bool(base["gfx_bird_fx"]),
+        "wind": bool(base["gfx_wind"]),
+        "dmg_numbers": bool(base["gfx_dmg_numbers"]),
+        "msaa": int(base["gfx_msaa"]),
+    }
+
+
+def preset_matches(settings, q):
+    pr = QUALITY_PRESETS.get(q)
+    if not pr:
+        return False
+    for k, v in pr["gfx"].items():
+        cur = settings.get(k, v)
+        if isinstance(v, bool):
+            if bool(cur) != v:
+                return False
+        elif abs(float(cur) - float(v)) > 1e-3 * max(1.0, abs(float(v))):
+            return False
+    return True
+
 
 SORT_OPTIONS = [
     ("rarity", "Редкость"),
@@ -2221,8 +2585,22 @@ def validate():
         for md in m["modes"]:
             if md not in MODES:
                 errors.append(f"карта {mid}: неизвестный режим {md}")
-    if maps_for_mode("team") != ["mirage"]:
-        errors.append("5×5 должен идти только на Миражске")
+    for md in MODES:
+        if not maps_for_mode(md):
+            errors.append(f"режим {md}: нет карт")
+    for mid in maps_for_mode("hotspot"):
+        pts = MAPS[mid]["gen"].get("points", [])
+        if len(pts) != MAPS[mid].get("points"):
+            errors.append(f"карта {mid}: число точек не совпадает")
+    for c in MODE_CATEGORIES:
+        for md in c["modes"]:
+            if MODES[md]["cat"] != c["id"]:
+                errors.append(f"режим {md}: категория не совпадает")
+    for k, (lo, hi, *_rest) in GFX_LIMITS.items():
+        for q in QUALITY_ORDER:
+            v = QUALITY_PRESETS[q]["gfx"].get(k)
+            if v is not None and not (lo <= v <= hi):
+                errors.append(f"пресет {q}: {k}={v} вне [{lo}, {hi}]")
     return errors
 
 

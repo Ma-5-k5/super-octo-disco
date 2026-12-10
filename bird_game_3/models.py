@@ -620,10 +620,26 @@ def has_star_glyph():
 #  UI-ПРИМИТИВЫ (общие для HUD боя и экранов меню)
 # ═══════════════════════════════════════════════════════════════════════════
 
+_rquad_cache = {}
+
+
 def rquad(w, h, radius):
-    if radius <= 0:
-        return Quad(radius=0, aspect=w / max(h, 1e-6))
-    return Quad(radius=min(0.5, radius / max(h, 1e-6)), aspect=w / max(h, 1e-6), segments=6)
+    """Скруглённый прямоугольник. Геометрия кэшируется по пропорциям и радиусу:
+    сотни кнопок и панелей при перестройке экрана больше не генерируют меши заново."""
+    asp = round(w / max(h, 1e-6), 3)
+    rad = round(min(0.5, radius / max(h, 1e-6)), 3) if radius > 0 else 0.0
+    key = (asp, rad)
+    m = _rquad_cache.get(key)
+    if m is None:
+        if rad <= 0:
+            m = Quad(radius=0, aspect=asp)
+        else:
+            m = Quad(radius=rad, aspect=asp, segments=6)
+        m.reparentTo(_hidden_root)
+        _rquad_cache[key] = m
+        if len(_rquad_cache) > 4000:
+            _rquad_cache.clear()
+    return m.copyTo(_hidden_root)
 
 
 def ui_rect(parent, pos, size, color, alpha=1.0, radius=0.0, z=0.0, **kw):
@@ -2107,6 +2123,16 @@ class Effects(Entity):
         self.pool = {}
         self.max_items = int(120 + 380 * quality)
         self.time_scale = 1.0
+
+    @property
+    def quality(self):
+        return self.q
+
+    @quality.setter
+    def quality(self, v):
+        """Меняется на лету из настроек графики."""
+        self.q = max(0.0, float(v))
+        self.max_items = int(120 + 380 * self.q)
 
     def _get(self, mesh):
         lst = self.pool.get(mesh)

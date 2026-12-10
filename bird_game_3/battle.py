@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — battle.py
-Бой: режимы (баттл-рояль, дуэль, нашествие, 5×5), красная зона, волны и
-боссы, камера от третьего лица, HUD (миникарта, HP, стамина, статусы,
-способности, килфид, цифры урона, предупреждения зоны), хитстоп, тряска,
-слоумо финального убийства, наблюдение за союзниками, пауза, итоги.
+BIRD GAME 3 v3.9 — battle.py
+Бой: Обычный (Баттл-Рояль, План «Ковёр» без полётов, План «Хот-Спот» с
+точками и возрождением, события хаоса), Соревновательный (5×5, Напарники
+2×2, Дуэль 1×1, Премьер — по раундам со сменой сторон), Нашествие.
+Красная зона, волны и боссы, камера от третьего лица, HUD (миникарта, HP,
+стамина, статусы, способности, килфид, цифры урона, счёт раундов и точек),
+хитстоп, тряска, слоумо, наблюдение за союзниками, пауза, итоги.
 """
 
 import math
@@ -21,6 +23,7 @@ import world as W
 import entities as EN
 import abilities as A
 import ai as AI
+import display as DSP
 
 UI = D.UI
 
@@ -46,8 +49,9 @@ def norm_key(key):
 # ═══════════════════════════════════════════════════════════════════════════
 
 class Zone:
-    def __init__(self, battle, mode):
+    def __init__(self, battle, kind):
         self.battle = battle
+        self.kind = kind
         w = battle.world
         self.R = w.R
         self.cx, self.cz = 0.0, 0.0
@@ -62,21 +66,16 @@ class Zone:
         self.active = True
         self.wait_before = 0.0
         self.final = False
-        if mode == "br":
+        md = battle.md
+        if kind == "br":
             self.phases = list(D.ZONE["phases_br"])
-        elif mode == "team":
-            self.phases = list(D.ZONE["phases_team"])
-            self.wait_before = D.MODES["team"]["zone_after"]
-        elif mode == "duel":
-            self.phases = list(D.ZONE["phases_duel"])
-            self.radius = self.R * 0.55
-            self.start_radius = self.radius
-            self.target_radius = self.radius
-            self.wait_before = D.MODES["duel"]["sudden_death"]
+        elif kind == "round":
+            self.phases = list(D.ZONE["phases_round"])
         else:
             self.phases = []
             self.active = False
-        self.sudden = mode == "duel"
+        self.sudden = kind == "round"
+        self.round_frac = md.get("duel_arena", 1.02)
         self.announced = False
         # визуал: стена и кольцо
         self.wall = M.E(M.shared_mesh("open_cyl"), parent=battle.root, color=UI["zone"], emissive=1.0, alpha=0.22,
@@ -90,6 +89,8 @@ class Zone:
         self.wall.enabled = self.active
         self.ring.enabled = self.active
         self._apply()
+        if kind == "round":
+            self.reset()
 
     def _apply(self):
         h = self.battle.world.ceiling + 60
@@ -158,6 +159,21 @@ class Zone:
         self.battle.on_zone_phase(self.phase)
         self._apply()
 
+    def reset(self):
+        """Новый раунд: круг на всю арену, таймер раунда заново."""
+        self.cx = self.cz = self.tx = self.tz = self.sx = self.sz = 0.0
+        self.radius = self.R * self.round_frac
+        self.start_radius = self.target_radius = self.radius
+        self.phase = -1
+        self.t = 0.0
+        self.shrinking = False
+        self.final = False
+        self.wait_before = self.battle.md.get("round_time", 60.0)
+        self._apply()
+
+    def time_left(self):
+        return max(0.0, self.wait_before)
+
     def dist_out(self, x, z):
         """>0 — снаружи на столько метров; <0 — внутри."""
         return math.hypot(x - self.cx, z - self.cz) - self.radius
@@ -166,6 +182,140 @@ class Zone:
         destroy(self.wall)
         destroy(self.ring)
         destroy(self.next_ring)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  ПЛАН «ХОТ-СПОТ»: ТОЧКИ
+# ═══════════════════════════════════════════════════════════════════════════
+
+class Hotspot:
+    CAPTURE_TIME = 4.5      # секунд на захват нейтральной точки одной птицей
+    HEIGHT = 14.0           # над точкой выше этого — не считается
+
+    def __init__(self, battle):
+        self.battle = battle
+        self.points = []
+        self.elapsed = 0.0
+        self.held = {"A": 0.0, "B": 0.0}
+        for pt in battle.world.points:
+            p = dict(pt)
+            p.update({"owner": None, "prog": 0.0, "count": {"A": 0, "B": 0}, "contested": False})
+            x, y, z, r = p["x"], p["y"], p["z"], p["r"]
+            p["ring"] = M.E(M.shared_mesh("ring_thin"), parent=battle.root, pos=(x, y + 0.16, z), scale=(r, 1, r),
+                            color="#e2e8f0", emissive=1.0, alpha=0.9, fog=False)
+            p["fill"] = M.E(M.shared_mesh("disc"), parent=battle.root, pos=(x, y + 0.12, z), scale=(0.01, 1, 0.01),
+                            color="#ffffff", emissive=0.8, alpha=0.32, fog=False)
+            p["beam"] = M.E(M.shared_mesh("open_cyl"), parent=battle.root, pos=(x, y, z), scale=(0.9, 34, 0.9),
+                            color="#e2e8f0", emissive=1.0, alpha=0.28, fog=False)
+            M.make_additive(p["beam"])
+            p["pole"] = M.E(M.shared_mesh("cyl"), parent=battle.root, pos=(x + r * 0.55, y, z),
+                            scale=(0.18, 6.5, 0.18), color="#e5e7eb")
+            p["flag"] = M.E(M.shared_mesh("box"), parent=battle.root, pos=(x + r * 0.55 + 0.9, y + 5.8, z),
+                            scale=(1.8, 1.1, 0.06), color="#e2e8f0", emissive=0.5)
+            p["tag"] = Entity(parent=battle.root, billboard=True, position=(x, y + 8.5, z))
+            p["tag_txt"] = Text(p["id"], parent=p["tag"], origin=(0, 0), scale=24, color=M.col("#ffffff"))
+            self.points.append(p)
+        self._apply_all()
+
+    # ── цвета ────────────────────────────────────────────────────────────
+    def team_color(self, team):
+        if team is None:
+            return "#e2e8f0"
+        return UI["ally"] if team == self.battle.player_team else UI["enemy"]
+
+    def _apply(self, p):
+        c = self.team_color(p["owner"])
+        p["ring"].color = M.col(c, 0.95)
+        p["beam"].color = M.col(c, 0.28)
+        p["flag"].color = M.col(c)
+        p["tag_txt"].color = M.col(c)
+        k = abs(p["prog"])
+        side = "A" if p["prog"] > 0 else "B"
+        rr = max(0.01, p["r"] * k)
+        p["fill"].scale = (rr, 1, rr)
+        p["fill"].color = M.col(self.team_color(side) if k > 0.001 else "#ffffff", 0.32)
+
+    def _apply_all(self):
+        for p in self.points:
+            self._apply(p)
+
+    # ── логика ───────────────────────────────────────────────────────────
+    def inside(self, b, p):
+        if not b.alive:
+            return False
+        if (b.pos.x - p["x"]) ** 2 + (b.pos.z - p["z"]) ** 2 > p["r"] ** 2:
+            return False
+        return p["y"] - 2.5 <= b.pos.y <= p["y"] + self.HEIGHT
+
+    def update(self, dt):
+        bt = self.battle
+        self.elapsed += dt
+        for p in self.points:
+            ca = cb = 0
+            for b in bt.birds:
+                if b.team in ("A", "B") and self.inside(b, p):
+                    if b.team == "A":
+                        ca += 1
+                    else:
+                        cb += 1
+            p["count"] = {"A": ca, "B": cb}
+            p["contested"] = ca > 0 and cb > 0
+            before_owner = p["owner"]
+            if ca and not cb:
+                rate = (1.0 + 0.35 * (ca - 1)) / self.CAPTURE_TIME
+                p["prog"] = min(1.0, p["prog"] + rate * dt)
+            elif cb and not ca:
+                rate = (1.0 + 0.35 * (cb - 1)) / self.CAPTURE_TIME
+                p["prog"] = max(-1.0, p["prog"] - rate * dt)
+            elif not ca and not cb and p["owner"] is None and abs(p["prog"]) > 0:
+                # брошенный незаконченный захват медленно откатывается
+                p["prog"] -= math.copysign(min(abs(p["prog"]), dt * 0.08), p["prog"])
+            if p["prog"] >= 1.0:
+                p["owner"] = "A"
+            elif p["prog"] <= -1.0:
+                p["owner"] = "B"
+            elif (p["owner"] == "A" and p["prog"] <= 0) or (p["owner"] == "B" and p["prog"] >= 0):
+                p["owner"] = None
+            if p["owner"] is not None:
+                self.held[p["owner"]] += dt
+            if p["owner"] != before_owner:
+                bt.on_point_changed(p, before_owner)
+            self._apply(p)
+            # подпись — размер от расстояния
+            d = (Vec3(p["x"], p["y"], p["z"]) - bt.cam_pos).length()
+            p["tag"].scale = max(0.6, d / 26.0)
+            t = bt.real_time
+            p["beam"].scale_y = 34 + math.sin(t * 2.0 + p["x"]) * 1.5
+
+    def pct(self, team):
+        n = max(1, len(self.points))
+        return self.held[team] / max(1e-3, self.elapsed * n)
+
+    def objective_for(self, b):
+        """Какую точку боту брать/держать. None — точек нет."""
+        if not self.points or b.team not in ("A", "B"):
+            return None
+        enemy = "B" if b.team == "A" else "A"
+        seed = (id(b) >> 4) % 7
+        best, bs = None, 1e9
+        for i, p in enumerate(self.points):
+            d = math.hypot(b.pos.x - p["x"], b.pos.z - p["z"])
+            score = d
+            if p["owner"] == b.team and not p["count"][enemy]:
+                score += 70.0          # своя и спокойная — во вторую очередь
+            if p["owner"] == enemy:
+                score -= 15.0
+            if p["count"][enemy]:
+                score -= 25.0          # на точке враги — туда
+            score += ((seed + i * 3) % 7) * 6.0
+            if score < bs:
+                best, bs = p, score
+        return best
+
+    def destroy(self):
+        for p in self.points:
+            for k in ("ring", "fill", "beam", "pole", "flag", "tag"):
+                destroy(p[k])
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -303,7 +453,7 @@ class HUD:
         self._vignette_frame()
         # ── линии ветра
         self.wind = []
-        for i in range(18):
+        for i in range(18 if battle.quality["wind"] else 0):
             e = Entity(parent=self.root, model="quad", scale=(0.002, 0.06), color=M.col("#ffffff", 0.0), z=0.5)
             e.k = random.random()
             e.ang = random.uniform(0, 360)
@@ -358,6 +508,17 @@ class HUD:
         # ── командный счёт
         self.team_lbl = M.label("", self.root, (0, 0.47), 1.2, UI["text"], origin=(0, 0.5), bold=True)
         self.zone_name = M.label("", self.root, (0, 0.43), 0.8, UI["amber"], origin=(0, 0.5))
+        self.pt_chips = []
+        if battle.hotspot is not None:
+            n = len(battle.hotspot.points)
+            for i, pt in enumerate(battle.hotspot.points):
+                x = (i - (n - 1) / 2) * 0.07
+                ch = M.Panel(self.root, (x, 0.385), (0.056, 0.056), color="#0b1222", alpha=0.85, radius=0.01)
+                ch.lbl = M.label(pt["id"], ch, (0, 0.004), 1.0, "#ffffff", origin=(0, 0), z=-0.02, bold=True)
+                ch.bar = M.Bar(ch, (0, -0.021), (0.046, 0.006), "#ffffff", radius=0.002)
+                ch.pt = pt
+                self.pt_chips.append(ch)
+            self.zone_name.y = 0.348
         # ── миникарта
         ms = 0.27
         self.ms = ms
@@ -439,13 +600,13 @@ class HUD:
         vc = UI["text"]
         if killer is p:
             kc = UI["cyan"]
-        elif killer is not None and b.mode == "team":
+        elif killer is not None and b.teams:
             kc = UI["ally"] if killer.team == b.player_team else UI["enemy"]
         if victim is p:
             vc = UI["cyan"]
-        elif b.mode == "team":
+        elif b.teams:
             vc = UI["ally"] if victim.team == b.player_team else UI["enemy"]
-        kname = killer.name if killer is not None else "Зона"
+        kname = killer.name if killer is not None else (getattr(victim, "env_kill", None) or "Зона")
         txt = f"{kname}  »  {victim.name}"
         e = Entity(parent=self.root, position=(x, y, -0.02))
         bg = M.ui_rect(e, (0, 0), (0.01, 0.034), "#000000", 0.55, 0.008)
@@ -469,7 +630,7 @@ class HUD:
             f.y = self.feed_y0 - i * 0.04
 
     def damage_number(self, pos, amount, color="#ffffff", crit=False, big=False):
-        if amount < 0.5:
+        if amount < 0.5 or not self.battle.quality["dmg_numbers"]:
             return
         txt = str(int(round(amount)))
         s = 1.05 if not big else 1.35
@@ -692,9 +853,51 @@ class HUD:
 
     def _update_mode_panel(self):
         b = self.battle
-        md = D.MODES[b.mode]
+        md = b.md
         M.set_text(self.mode_lbl, f"{md['name']}  ·  {D.MAPS[b.map_id]['name']}")
-        if b.mode == "br":
+        if b.hotspot is not None:
+            hs = b.hotspot
+            left = md["time_limit"] - hs.elapsed
+            M.set_text(self.info_lbl, f"До конца: {D.fmt_time(max(0, left))}   Сбито: {b.player.kills}")
+            wait = b.respawn_left(b.player)
+            M.set_text(self.info2_lbl, f"Возрождение через {int(math.ceil(wait))} с" if wait is not None
+                       else "Держите точки — побеждает больший %")
+            pa, pb = int(round(hs.pct("A") * 100)), int(round(hs.pct("B") * 100))
+            M.set_text(self.team_lbl, f"{D.TEAM_NAMES['A']}  {pa}%  :  {pb}%  {D.TEAM_NAMES['B']}")
+            for ch in self.pt_chips:
+                pt = ch.pt
+                c = hs.team_color(pt["owner"])
+                ch.set_border(UI["amber"] if pt["contested"] else c, 0.95)
+                ch.lbl.color = M.col(c)
+                side = "A" if pt["prog"] > 0 else "B"
+                ch.bar.set(abs(pt["prog"]), hs.team_color(side))
+            me = b.view_bird()
+            if me is not None:
+                M.set_text(self.zone_name, b.world.zone_name_at(me.pos.x, me.pos.z))
+            return
+        if b.rounds:
+            me = b.player
+            sa, sb = b.score["A"], b.score["B"]
+            a = sum(1 for x in b.birds if x.alive and x.team == "A")
+            bb = sum(1 for x in b.birds if x.alive and x.team == "B")
+            M.set_text(self.info_lbl, f"Раунд {b.round}   Сбито: {me.kills}")
+            z = b.zone
+            if b.round_over_t > 0:
+                M.set_text(self.info2_lbl, "Следующий раунд…")
+            elif z is not None and z.wait_before > 0:
+                M.set_text(self.info2_lbl, f"Внезапная смерть через {D.fmt_time(z.wait_before)}")
+            else:
+                M.set_text(self.info2_lbl, "ВНЕЗАПНАЯ СМЕРТЬ!")
+            na, nb = (("Вы", "Соперник") if b.mode == "duel" else (D.TEAM_NAMES["A"], D.TEAM_NAMES["B"]))
+            M.set_text(self.team_lbl, f"{na}  {sa}  :  {sb}  {nb}")
+            zn = ""
+            vb = b.view_bird()
+            if vb is not None:
+                zn = b.world.zone_name_at(vb.pos.x, vb.pos.z)
+            alive_txt = f"в строю {a} : {bb}" if b.mode != "duel" else f"до {md['rounds']} побед"
+            M.set_text(self.zone_name, f"{alive_txt}" + (f"   ·   {zn}" if zn else ""))
+            return
+        if b.mode in ("br", "carpet"):
             alive = sum(1 for x in b.birds if x.alive)
             M.set_text(self.info_lbl, f"Живых: {alive}/{len(b.birds)}   Сбито: {b.player.kills}")
             z = b.zone
@@ -705,11 +908,6 @@ class HUD:
                 M.set_text(self.info2_lbl, f"{tag}: {D.fmt_time(max(0, left))}")
             else:
                 M.set_text(self.info2_lbl, "Финальная зона")
-        elif b.mode == "duel":
-            left = D.MODES["duel"]["sudden_death"] - b.time
-            M.set_text(self.info_lbl, f"Время: {D.fmt_time(b.time)}")
-            M.set_text(self.info2_lbl, f"Внезапная смерть через {D.fmt_time(max(0, left))}" if left > 0
-                       else "ВНЕЗАПНАЯ СМЕРТЬ!")
         elif b.mode == "waves":
             alive = sum(1 for x in b.birds if x.alive and x is not b.player)
             M.set_text(self.info_lbl, f"Волна {b.wave}   Врагов: {alive}")
@@ -719,16 +917,6 @@ class HUD:
                 nb = D.WAVES["boss_every"] - (b.wave % D.WAVES["boss_every"])
                 M.set_text(self.info2_lbl, "БОСС!" if b.wave % D.WAVES["boss_every"] == 0 else
                            f"До босса: {nb} {D.plural_ru(nb, 'волна', 'волны', 'волн')}")
-        else:
-            a = sum(1 for x in b.birds if x.alive and x.team == "A")
-            bb = sum(1 for x in b.birds if x.alive and x.team == "B")
-            M.set_text(self.info_lbl, f"Время: {D.fmt_time(b.time)}   Сбито: {b.player.kills}")
-            za = D.MODES["team"]["zone_after"] - b.time
-            M.set_text(self.info2_lbl, f"Зона через {D.fmt_time(za)}" if za > 0 else "Зона сужается")
-            M.set_text(self.team_lbl, f"{D.TEAM_NAMES['A']}  {a}  :  {bb}  {D.TEAM_NAMES['B']}")
-            me = b.view_bird()
-            if me is not None:
-                M.set_text(self.zone_name, b.world.zone_name_at(me.pos.x, me.pos.z))
 
     def _update_minimap(self):
         b = self.battle
@@ -750,7 +938,7 @@ class HUD:
         for o in b.birds:
             if o is me or not o.alive:
                 continue
-            ally = b.mode == "team" and o.team == b.player_team
+            ally = b.teams and o.team == b.player_team
             if not ally and not reveal and (o.pos - me.pos).length() > 70 and not o.boss:
                 continue
             d = self.mini_dots[i]
@@ -759,6 +947,16 @@ class HUD:
             d.position = (o.pos.x * k, o.pos.z * k, -0.02)
             d.color = M.col(UI["ally"] if ally else (UI["amber"] if o.boss else UI["enemy"]))
             d.scale = 0.011 if o.boss else 0.008
+        if b.hotspot is not None:
+            for pt in b.hotspot.points:
+                if i >= len(self.mini_dots):
+                    break
+                d = self.mini_dots[i]
+                i += 1
+                d.enabled = True
+                d.position = (pt["x"] * k, pt["z"] * k, -0.018)
+                d.color = M.col(b.hotspot.team_color(pt["owner"]), 0.9)
+                d.scale = 0.016
         for p in b.world.pickups:
             if i >= len(self.mini_dots):
                 break
@@ -788,7 +986,7 @@ class HUD:
         M.label("Статус", self.board, (0.37, top), 0.8, UI["text_dim"], origin=(0.5, 0.5))
         for i, o in enumerate(rows):
             y = top - 0.04 - i * 0.034
-            c = UI["cyan"] if o is b.player else (UI["ally"] if b.mode == "team" and o.team == b.player_team else UI["text"])
+            c = UI["cyan"] if o is b.player else (UI["ally"] if b.teams and o.team == b.player_team else UI["text"])
             if not o.alive:
                 c = UI["text_mute"]
             M.label(f"{o.name}  ({o.display}, ур. {o.level})", self.board, (-0.37, y), 0.78, c)
@@ -813,10 +1011,10 @@ class PauseMenu:
         self.battle = battle
         self.root = Entity(parent=camera.ui, z=-0.5)
         ar = window.aspect_ratio
-        Entity(parent=self.root, model="quad", scale=(ar, 1), color=M.col("#03050c", 0.72), z=0.01)
+        Entity(parent=self.root, model="quad", scale=(ar * 1.05, 1.05), color=M.col("#03050c", 0.72), z=0.01)
         p = M.Panel(self.root, (0, 0.01), (0.6, 0.7), alpha=0.95)
         M.label("ПАУЗА", p, (0, 0.3), 2.0, UI["cyan"], origin=(0, 0.5), bold=True)
-        md = D.MODES[battle.mode]
+        md = battle.md
         M.label(f"{md['name']} · {D.MAPS[battle.map_id]['name']} · {D.DIFFICULTIES[battle.difficulty]['name']}",
                 p, (0, 0.19), 0.85, UI["text_dim"], origin=(0, 0.5))
         M.Btn("ПРОДОЛЖИТЬ", p, (0, 0.1), (0.4, 0.065), accent=UI["cyan"], on_click=battle.toggle_pause, bold=True)
@@ -853,10 +1051,16 @@ class Battle:
         self.audio = game.audio
         self.settings = game.save.settings
         self.mode = mode
+        self.md = D.MODES[mode]
+        self.teams = self.md["teams"] > 0
+        self.rounds = self.md.get("zone") == "round"
+        self.no_flight = bool(self.md.get("no_flight"))
+        self.chaos = bool(self.md.get("chaos"))
         self.map_id = map_id
         self.difficulty = difficulty
         self.diff = D.DIFFICULTIES[difficulty]
-        self.quality = D.QUALITY_PRESETS[self.settings.get("quality", "medium")]
+        self.quality = D.graphics(self.settings)
+        self.hyper = self.save.hyper_active()
         self.root = Entity()
         self.time = 0.0
         self.real_time = 0.0
@@ -876,34 +1080,47 @@ class Battle:
         self.wave = 0
         self.wave_pause = 0.0
         self.wave_spawning = False
-        self.player_team = "A" if mode == "team" else ("P" if mode == "waves" else None)
+        self.player_team = "A" if self.teams else ("P" if mode == "waves" else None)
         self._vis_cache = {}
         self.music_check = 0.0
+        self.cam_pos = Vec3(0, 0, 0)
+        # раунды
+        self.round = 1
+        self.score = {"A": 0, "B": 0}
+        self.round_over_t = 0.0
+        self.swapped = False
+        self.round_log = []
+        # Хот-Спот
+        self.hotspot = None
+        self.respawns = {}
+        # хаос
+        self.chaos_t = D.CHAOS["first"]
+        self.meteors = []
         prog = progress or (lambda f, s: None)
 
         self.fx = M.Effects(self.quality["particles"], parent=self.root)
-        self.world = W.World(map_id, self.settings.get("quality", "medium"), None, self.fx, mode,
+        self.world = W.World(map_id, self.quality, None, self.fx, mode,
                              progress=lambda f, s: prog(0.1 + f * 0.6, s))
+        self._mini_img = None
         prog(0.75, "Птицы")
         self.projectiles = EN.ProjectileManager(self)
         self.birds = []
         self.brains = []
         st = self.save.bird(bird_id)
         self.player = None
+        if self.md.get("hotspot"):
+            self.hotspot = Hotspot(self)
         self._spawn_all(bird_id, st)
-        self.zone = Zone(self, mode) if D.MODES[mode]["zone"] else None
+        self.zone = Zone(self, self.md["zone"]) if self.md.get("zone") else None
         prog(0.9, "Интерфейс")
         self.cam = CameraRig(self)
         self.cam.yaw = self.player.yaw
         self.hud = HUD(self)
         self.cam.update(1 / 60, self.player, mouse_ok=False)
-        mouse.locked = True
-        mouse.visible = False
+        DSP.set_cursor(True)
         if self.settings.get("hitboxes"):
             for b in self.birds:
-                hb = M.E(M.shared_mesh("sphere_hi"), parent=b.model, scale=b.hit_r * 2 / b.model.scale_x,
-                         color="#ff00ff", alpha=0.18, emissive=1.0)
-                hb.y = b.r / b.model.scale_x
+                self._hitbox(b)
         # музыка
         last = self.save.last.get("battle_track", -1)
         idx = self.audio.pick_battle_track(last if isinstance(last, int) else -1)
@@ -914,13 +1131,27 @@ class Battle:
         prog(1.0, "В бой!")
         if mode == "waves":
             self.wave_pause = 2.0
-        self.hud.announce(D.MODES[mode]["name"].upper(), D.MAPS[map_id]["name"], UI["cyan"], 2.6)
+        sub = D.MAPS[map_id]["name"]
+        if self.rounds:
+            sub += f"  ·  до {self.md['rounds']} побед"
+        self.hud.announce(self.md["name"].upper(), sub, UI["cyan"], 2.6)
+
+    def _hitbox(self, b):
+        hb = M.E(M.shared_mesh("sphere_hi"), parent=b.model, scale=b.hit_r * 2 / b.model.scale_x,
+                 color="#ff00ff", alpha=0.18, emissive=1.0)
+        hb.y = b.r / b.model.scale_x
 
     # ── создание птиц ────────────────────────────────────────────────────
     def _make_bird(self, bird_id, level, stars, evolved, skin, name, team, is_player, pos, yaw=None, **kw):
         if yaw is None:
             yaw = EN.yaw_of(Vec3(-pos.x, 0, -pos.z)) if (pos.x or pos.z) else random.uniform(0, 360)
         b = EN.Bird(self, bird_id, level, stars, evolved, skin, name, team, is_player, pos=pos, yaw=yaw, **kw)
+        gb = self.md.get("ground_bonus")
+        if gb and b.native_ground:
+            b.max_hp *= gb["hp_mul"]
+            b.hp = b.max_hp
+            b.dmg *= gb["dmg_mul"]
+            b.spd *= gb["spd_mul"]
         self.birds.append(b)
         if not is_player:
             br = AI.BotBrain(self, b, self.difficulty)
@@ -928,35 +1159,44 @@ class Battle:
             self.brains.append(br)
         return b
 
-    def _bot_mods(self):
-        return {"hp_mul": self.diff["bot_hp"], "dmg_mul": self.diff["bot_dmg"]}
+    def side_of(self, team):
+        """Сторона карты (база), на которой сейчас команда: после перерыва меняются."""
+        if not self.swapped:
+            return team
+        return "B" if team == "A" else "A"
+
+    def base_yaw(self, team):
+        sx, sz = self.world.team_anchor(self.side_of(team))
+        return 180.0 if sz > 0 else 0.0
 
     def _spawn_all(self, bird_id, st):
         mode = self.mode
         w = self.world
         lvl, stars, evo, skin = st["level"], st["stars"], st["evolved"], st["skin"]
         pname = "Вы"
-        if mode == "team":
-            pa = w.spawn_points(5, "team", "A")
-            pb = w.spawn_points(5, "team", "B")
-            self.player = self._make_bird(bird_id, lvl, stars, evo, skin, pname, "A", True, pa[0], yaw=180)
-            names = D.bot_names(9)
+        if self.teams:
+            n = max(1, self.md["players"] // 2)
+            pa = w.team_spawn_points(n, self.side_of("A"))
+            pb = w.team_spawn_points(n, self.side_of("B"))
+            ya, yb = self.base_yaw("A"), self.base_yaw("B")
+            self.player = self._make_bird(bird_id, lvl, stars, evo, skin, pname, "A", True, pa[0], yaw=ya)
+            names = D.bot_names(2 * n)
             used = {bird_id}
-            for i in range(1, 5):
+            for i in range(1, n):
                 lo = D.bot_loadout(lvl, stars, self.difficulty, exclude=used)
                 used.add(lo["bird"])
-                self._make_bird(lo["bird"], lo["level"], lo["stars"], False, 0, names[i], "A", False, pa[i], yaw=180,
+                self._make_bird(lo["bird"], lo["level"], lo["stars"], False, 0, names[i], "A", False, pa[i], yaw=ya,
                                 hp_mul=1.0, dmg_mul=1.0)
-            for i in range(5):
+            for i in range(n):
                 lo = D.bot_loadout(lvl, stars, self.difficulty)
-                self._make_bird(lo["bird"], lo["level"], lo["stars"], False, 0, names[4 + i], "B", False, pb[i], yaw=0,
-                                **self._bot_mods_kw())
+                self._make_bird(lo["bird"], lo["level"], lo["stars"], False, 0, names[n + i], "B", False, pb[i],
+                                yaw=yb, **self._bot_mods_kw())
         elif mode == "waves":
             p = w.spawn_points(1, "waves")[0]
             self.player = self._make_bird(bird_id, lvl, stars, evo, skin, pname, "P", True, p)
         else:
-            n = D.MODES[mode]["players"]
-            pts = w.spawn_points(n, mode)
+            n = self.md["players"]
+            pts = w.spawn_points(n, "ground" if self.no_flight else mode)
             self.player = self._make_bird(bird_id, lvl, stars, evo, skin, pname, None, True, pts[0])
             names = D.bot_names(n)
             for i in range(1, n):
@@ -980,6 +1220,8 @@ class Battle:
                                 size_mul=c["size_mul"], boss=c["boss"])
             if b.boss:
                 boss = b
+            if self.settings.get("hitboxes"):
+                self._hitbox(b)
             self.fx.ring(b.pos, 3.0, UI["enemy"], 0.8)
         if boss is not None:
             self.hud.announce(f"ВОЛНА {self.wave} — БОСС!", boss.display, UI["amber"], 3.0)
@@ -990,10 +1232,32 @@ class Battle:
             self.sfx("spawn", 0.9)
             self.audio.set_climax(False)
 
+    def _reset_bird(self, b, pos, yaw):
+        """Полное восстановление птицы (новый раунд / возрождение)."""
+        b.respawn(pos)
+        b.yaw = b.body_yaw = yaw
+        b.intent.yaw = yaw
+        b.cds = [0.0] * 6
+        b.skill_cd = 0.0
+        b.stamina = D.STAMINA["max"]
+        b.shield = 0.0
+        b.shield_t = 0.0
+        b.forced = None
+        b.knock = Vec3(0, 0, 0)
+        b.revive_used = False
+        b.death_t = 0.0
+        b.last_attacker = None
+        if b.brain is not None:
+            b.brain.target = None
+            b.brain.goal = None
+            b.brain.mode = "wander"
+        b.model.position = b.pos
+        b.model.rotation_y = yaw
+
     # ── союзники и враги ──────────────────────────────────────────────────
     def enemies_of(self, b):
         out = []
-        if self.mode in ("team", "waves"):
+        if self.teams or self.mode == "waves":
             for o in self.birds:
                 if o.alive and o is not b and o.team != b.team:
                     out.append(o)
@@ -1004,7 +1268,7 @@ class Battle:
         return out
 
     def allies_of(self, b, include_self=True):
-        if self.mode in ("team", "waves"):
+        if self.teams or self.mode == "waves":
             return [o for o in self.birds if o.alive and o.team == b.team and (include_self or o is not b)]
         return [b] if include_self and b.alive else []
 
@@ -1097,7 +1361,6 @@ class Battle:
             self.hit_breakable(br, dmg, owner)
             break
 
-    # ── события боя ──────────────────────────────────────────────────────
     def on_damage(self, src, tgt, amount, kind, show, crit):
         if amount <= 0:
             return
@@ -1146,6 +1409,7 @@ class Battle:
         me = self.player
         if killer is not None and killer is not victim and killer.alive:
             killer.kills += 1
+        victim.deaths += 1
         self.hud.add_feed(killer, victim)
         self.fx.feathers(victim.center(), victim.model.cols["wing"], 14)
         self.fx.burst(victim.center(), victim.model.cols["body"], 18, 9, 0.8, 0.28)
@@ -1159,11 +1423,34 @@ class Battle:
         if victim is me:
             self.cam.shake(0.6)
             self.audio.set_heartbeat(False)
-        # место в баттл-рояле
-        if self.mode in ("br", "duel"):
+        # место в свободных режимах
+        if not self.teams and self.mode != "waves":
             alive = sum(1 for b in self.birds if b.alive)
             victim.place = alive + 1
+        if self.hotspot is not None and not self.ended:
+            self.respawns[id(victim)] = [self.md["respawn"], victim]
+            if victim is me:
+                self.hud.announce("ВЫ СБИТЫ", f"Возрождение на базе через {int(self.md['respawn'])} с", UI["red"], 2.0)
         self._check_end(victim)
+
+    def respawn_left(self, b):
+        r = self.respawns.get(id(b))
+        return r[0] if r else None
+
+    def on_point_changed(self, p, before):
+        if self.ended:
+            return
+        mine = p["owner"] == self.player_team
+        if p["owner"] is None:
+            if before is not None:
+                lost = before == self.player_team
+                self.hud.announce(f"ТОЧКА {p['id']} НЕЙТРАЛЬНА", p["name"], UI["amber"], 1.6)
+                self.sfx("warn" if lost else "click", 0.6)
+            return
+        team = D.TEAM_NAMES[p["owner"]]
+        self.hud.announce(f"ТОЧКА {p['id']} ЗАХВАЧЕНА", f"{team} · {p['name']}",
+                          UI["ally"] if mine else UI["enemy"], 2.0)
+        self.sfx("fanfare" if mine else "warn", 0.7)
 
     def on_ability(self, b, i, ab_type):
         if b is self.player and D.is_hyper(ab_type):
@@ -1182,20 +1469,18 @@ class Battle:
             self.fx.burst(b.pos, "#e5e7eb", 5, 2, 0.4, 0.15, gravity=-2)
 
     def on_zone_phase(self, phase):
-        if self.mode == "duel":
+        if self.rounds:
             self.hud.announce(M.T(D.SUDDEN_DEATH_TEXT), "", UI["red"], 3.0)
             self.sfx("warn", 1.0)
         elif phase >= 0:
-            if phase == 0 and self.mode == "team":
-                self.hud.announce("ЗОНА ПОШЛА!", "Красная зона сужается", UI["red"], 2.4)
             self.sfx("zone", 0.8)
 
     def on_zone_shrink(self, phase):
         self.sfx("warn", 0.7)
-        if phase >= D.ZONE["final_phase_from"]:
+        if phase >= D.ZONE["final_phase_from"] and not self.rounds:
             self.hud.announce("ФИНАЛЬНАЯ ЗОНА", "", UI["red"], 2.0)
 
-    # ── конец боя ────────────────────────────────────────────────────────
+    # ── конец раунда / боя ───────────────────────────────────────────────
     def _check_end(self, victim):
         if self.ended:
             return
@@ -1206,25 +1491,78 @@ class Battle:
                 self._finish(False, "СБИТЫ!", f"Продержались {max(0, self.wave - 1)} "
                              f"{D.plural_ru(max(0, self.wave - 1), 'волну', 'волны', 'волн')}")
             return
-        if mode == "team":
+        if self.hotspot is not None:
+            return
+        if self.rounds:
+            if self.round_over_t > 0:
+                return
             a = sum(1 for b in self.birds if b.alive and b.team == "A")
             bb = sum(1 for b in self.birds if b.alive and b.team == "B")
-            if bb == 0:
-                self._finish(True, "ПОБЕДА!", f"{D.TEAM_NAMES['A']} забрали Миражск", slowmo=victim is not None)
+            if a == 0 and bb == 0:
+                self._round_end(victim.team if victim is not None else "B")
+            elif bb == 0:
+                self._round_end("A")
             elif a == 0:
-                self._finish(False, "ПОРАЖЕНИЕ", f"{D.TEAM_NAMES['B']} оказались сильнее")
+                self._round_end("B")
             elif not me.alive and not self.spectating:
                 self._start_spectate()
             return
         alive = [b for b in self.birds if b.alive]
         if not me.alive:
             place = me.place or (len(alive) + 1)
-            title = "СБИТЫ!" if mode == "br" else "ПОРАЖЕНИЕ"
-            self._finish(False, title, f"Место #{place} из {len(self.birds)}" if mode == "br" else "Соперник победил")
+            self._finish(False, "СБИТЫ!", f"Место #{place} из {len(self.birds)}")
         elif len(alive) == 1:
             me.place = 1
-            self._finish(True, "ПОБЕДА!", "Последняя птица в небе" if mode == "br" else "Дуэль выиграна",
+            self._finish(True, "ПОБЕДА!", "Последняя птица в небе" if not self.no_flight else "Последняя птица на ковре",
                          slowmo=True)
+
+    def _round_end(self, winner):
+        self.score[winner] += 1
+        self.round_log.append(winner)
+        need = self.md["rounds"]
+        mine = winner == self.player_team
+        if self.score[winner] >= need:
+            won = mine
+            sa, sb = self.score["A"], self.score["B"]
+            sub = f"Счёт {sa} : {sb}"
+            self._finish(won, "ПОБЕДА В МАТЧЕ!" if won else "ПОРАЖЕНИЕ", sub, slowmo=True)
+            return
+        self.round_over_t = 3.4
+        name = ("Вы" if self.mode == "duel" else D.TEAM_NAMES[winner]) if mine else \
+            ("Соперник" if self.mode == "duel" else D.TEAM_NAMES[winner])
+        self.hud.announce(f"РАУНД {self.round} — {'ПОБЕДА' if mine else 'ПОРАЖЕНИЕ'}",
+                          f"{name} берут раунд  ·  {self.score['A']} : {self.score['B']}",
+                          UI["green"] if mine else UI["red"], 3.0)
+        self.sfx("fanfare" if mine else "defeat", 0.7)
+        self.slowmo_t = 0.6
+
+    def _next_round(self):
+        self.round += 1
+        half = self.md.get("halftime") and self.round == self.md["rounds"] and not self.swapped
+        if half:
+            self.swapped = True
+        self.projectiles.clear()
+        n = max(1, self.md["players"] // 2)
+        for team in ("A", "B"):
+            pts = self.world.team_spawn_points(n, self.side_of(team))
+            yaw = self.base_yaw(team)
+            members = [b for b in self.birds if b.team == team]
+            for b, pos in zip(members, pts):
+                self._reset_bird(b, pos, yaw)
+        self.spectating = False
+        self.spec_target = None
+        if self.zone is not None:
+            self.zone.reset()
+        self.cam.yaw = self.player.yaw
+        self.countdown = 2.6
+        self._count_last = 4
+        if half:
+            self.hud.announce("СМЕНА СТОРОН", f"Раунд {self.round}  ·  {self.score['A']} : {self.score['B']}",
+                              UI["amber"], 2.4)
+        else:
+            last = self.score["A"] == self.md["rounds"] - 1 and self.score["B"] == self.md["rounds"] - 1
+            self.hud.announce(f"РАУНД {self.round}", "Решающий раунд!" if last else
+                              f"{self.score['A']} : {self.score['B']}", UI["cyan"], 2.0)
 
     def _start_spectate(self):
         allies = [b for b in self.birds if b.alive and b.team == self.player_team and b is not self.player]
@@ -1253,29 +1591,39 @@ class Battle:
         self.end_t = 2.8 if not slowmo else 3.4
         if slowmo:
             self.slowmo_t = D.COMBAT["final_slowmo_time"]
-        me = self.player
         self.hud.announce(title, sub, UI["green"] if won else UI["red"], self.end_t + 1)
         self.audio.set_heartbeat(False)
         self.audio.duck_music(0.3, 3.0)
         self.sfx("victory" if won else "defeat", 1.0)
+        self.result = self._result(won, title, sub)
+
+    def _result(self, won, title, sub, abandoned=False):
+        me = self.player
         mode = self.mode
         total = len(self.birds)
         place = 1 if won else (me.place or total)
-        if mode == "team":
+        if self.teams:
             place = 1 if won else 2
             total = 2
-        if mode == "duel":
-            total = 2
         wave = max(0, self.wave - (0 if won else 1)) if mode == "waves" else 0
+        rounds_won = self.score["A"] if self.rounds else 0
+        cap = self.hotspot.pct("A") if self.hotspot is not None else 0.0
         rewards = D.battle_rewards(mode, self.difficulty, place, total, me.kills, me.damage_dealt, won,
-                                   wave, me.picked_feathers, me.mods)
-        self.result = {
+                                   wave, me.picked_feathers, me.mods, rounds_won=rounds_won, capture_pct=cap,
+                                   hyper=self.hyper)
+        res = {
             "bird": me.id, "mode": mode, "map": self.map_id, "difficulty": self.difficulty,
             "won": won, "place": place, "total": total, "kills": me.kills, "damage": int(me.damage_dealt),
-            "wave": wave, "rewards": rewards, "died": not me.alive, "duration": self.time,
-            "title": title, "sub": sub, "hints": self._hints(won),
-            "picked": me.picked_feathers,
+            "wave": wave, "rewards": rewards, "died": not me.alive or me.deaths > 0, "duration": self.time,
+            "title": title, "sub": sub, "hints": self._hints(won), "picked": me.picked_feathers,
+            "deaths": me.deaths, "abandoned": abandoned,
         }
+        if self.rounds:
+            res["rounds_for"], res["rounds_against"] = self.score["A"], self.score["B"]
+            res["round_log"] = list(self.round_log)
+        if self.hotspot is not None:
+            res["capture"] = (self.hotspot.pct("A"), self.hotspot.pct("B"))
+        return res
 
     def _hints(self, won):
         me = self.player
@@ -1304,20 +1652,14 @@ class Battle:
             me.alive = False
             me.place = sum(1 for b in self.birds if b.alive) + 1
         self.ended = True
-        mode = self.mode
-        total = 2 if mode in ("team", "duel") else len(self.birds)
-        place = total if mode != "br" else me.place
-        rewards = D.battle_rewards(mode, self.difficulty, place, total, me.kills, me.damage_dealt, False,
-                                   max(0, self.wave - 1) if mode == "waves" else 0, me.picked_feathers, me.mods)
-        rewards = {"feathers": rewards["feathers"] // 2, "xp": rewards["xp"] // 2, "sp": rewards["sp"] // 2,
-                   "breakdown": rewards["breakdown"] + [("Досрочный выход", "×0.5")]}
-        self.result = {
-            "bird": me.id, "mode": mode, "map": self.map_id, "difficulty": self.difficulty,
-            "won": False, "place": place, "total": total, "kills": me.kills, "damage": int(me.damage_dealt),
-            "wave": max(0, self.wave - 1) if mode == "waves" else 0, "rewards": rewards, "died": True,
-            "duration": self.time, "title": "ВЫХОД ИЗ БОЯ", "sub": "Награда уменьшена вдвое",
-            "hints": ["Не сдавайтесь — даже поражение приносит перья и опыт."], "picked": me.picked_feathers,
-        }
+        res = self._result(False, "ВЫХОД ИЗ БОЯ", "Награда уменьшена вдвое", abandoned=True)
+        rw = res["rewards"]
+        res["rewards"] = {"feathers": rw["feathers"] // 2, "xp": rw["xp"] // 2, "sp": rw["sp"] // 2,
+                          "breakdown": rw["breakdown"] + [("Досрочный выход", "×0.5")]}
+        res["hints"] = ["Не сдавайтесь — даже поражение приносит перья и опыт."]
+        if self.md.get("ranked"):
+            res["sub"] = "Засчитано поражение в рейтинге, награда уменьшена вдвое"
+        self.result = res
         self.paused = False
         self.game.end_battle(self.result)
 
@@ -1328,15 +1670,13 @@ class Battle:
         self.paused = not self.paused
         if self.paused:
             self.pause_menu = PauseMenu(self)
-            mouse.locked = False
-            mouse.visible = True
+            DSP.set_cursor(False)
             self.audio.duck_music(0.4, 0.2)
         else:
             if self.pause_menu:
                 self.pause_menu.destroy()
                 self.pause_menu = None
-            mouse.locked = True
-            mouse.visible = False
+            DSP.set_cursor(True)
 
     def input(self, key):
         key = norm_key(key)
@@ -1370,27 +1710,6 @@ class Battle:
             if not A.use_skill(self, me) and me.skill_cd > 0:
                 self.sfx("error", 0.3)
 
-    def _player_controls(self, dt):
-        me = self.player
-        it = me.intent
-        frozen = self.countdown > 0 or self.ended or not me.alive
-        if frozen:
-            it.fwd = 0.6 if me.flies and self.countdown > 0 else 0.0
-            it.strafe = 0.0
-            it.up = it.down = it.sprint = it.block = False
-        else:
-            it.fwd = (1.0 if held("w") else 0.0) - (1.0 if held("s") else 0.0)
-            it.strafe = (1.0 if held("d") else 0.0) - (1.0 if held("a") else 0.0)
-            it.up = bool(held_keys["space"])
-            it.down = bool(held_keys["left control"] or held_keys["control"] or held_keys["right control"])
-            it.sprint = bool(held_keys["shift"] or held_keys["left shift"])
-            it.block = bool(held("c")) and me.cls_skill.get("hold", False)
-            if held_keys["left mouse"] and me.slot_ready(0):
-                A.use_slot(self, me, 0)
-        yaw, pitch = self.cam.aim(me)
-        it.yaw = yaw
-        it.pitch = pitch
-
     # ── кадр ─────────────────────────────────────────────────────────────
     def update(self, rdt):
         rdt = min(rdt, 0.05)
@@ -1407,6 +1726,7 @@ class Battle:
             ts = min(ts, D.COMBAT["final_slowmo"])
         dt = rdt * ts
         self.time += dt
+        self.cam_pos = camera.world_position
         # отсчёт
         if self.countdown > 0:
             self.countdown -= rdt
@@ -1419,18 +1739,28 @@ class Battle:
                 else:
                     self.hud.announce("ВПЕРЁД!", "", UI["green"], 1.0)
                     self.sfx("go", 1.0)
+        # раунды
+        if self.round_over_t > 0 and not self.ended:
+            self.round_over_t -= rdt
+            if self.round_over_t <= 0:
+                self._next_round()
         # волны
         if self.mode == "waves" and not self.ended:
             self._update_waves(rdt)
+        # Хот-Спот: возрождения и время
+        if self.hotspot is not None and not self.ended:
+            self._update_hotspot(dt)
+        if self.chaos and not self.ended and self.countdown <= 0:
+            self._update_chaos(dt)
         # управление
         self._player_controls(dt)
-        if self.countdown <= 0 or True:
-            for br in self.brains:
-                if self.countdown > 0:
-                    br.bird.intent.fwd = 0.6 if br.bird.flies else 0.0
-                    br.bird.intent.up = False
-                    continue
-                br.update(dt)
+        for br in self.brains:
+            if self.countdown > 0 or self.round_over_t > 0:
+                br.bird.intent.fwd = 0.6 if (br.bird.flies and self.countdown > 0 and not self.rounds) else 0.0
+                br.bird.intent.strafe = 0.0
+                br.bird.intent.up = False
+                continue
+            br.update(dt)
         # таймеры
         if self.timers:
             due = [t for t in self.timers if t[0] <= self.time]
@@ -1450,7 +1780,7 @@ class Battle:
         if self.zone is not None:
             self.zone.update(dt)
             self._zone_damage(dt)
-        self.world.update(dt, camera.world_position)
+        self.world.update(dt, self.cam_pos)
         self.fx.step(dt)
         # камера
         follow = self.view_bird()
@@ -1458,8 +1788,9 @@ class Battle:
             self._next_spectate()
             follow = self.view_bird()
         self.cam.update(rdt, follow, mouse_ok=True)
+        cp = camera.world_position
         for b in self.birds:
-            b._update_plate(camera.world_position)
+            b._update_plate(cp)
         self.hud.update(dt, rdt)
         self._music(rdt)
         # конец
@@ -1467,6 +1798,133 @@ class Battle:
             self.end_t -= rdt
             if self.end_t <= 0:
                 self.game.end_battle(self.result)
+
+    def _player_controls(self, dt):
+        me = self.player
+        it = me.intent
+        frozen = self.countdown > 0 or self.ended or not me.alive or self.round_over_t > 0
+        if frozen:
+            it.fwd = 0.6 if (me.flies and self.countdown > 0 and not self.rounds) else 0.0
+            it.strafe = 0.0
+            it.up = it.down = it.sprint = it.block = False
+        else:
+            it.fwd = (1.0 if held("w") else 0.0) - (1.0 if held("s") else 0.0)
+            it.strafe = (1.0 if held("d") else 0.0) - (1.0 if held("a") else 0.0)
+            it.up = bool(held_keys["space"])
+            it.down = bool(held_keys["left control"] or held_keys["control"] or held_keys["right control"])
+            it.sprint = bool(held_keys["shift"] or held_keys["left shift"])
+            it.block = bool(held("c")) and me.cls_skill.get("hold", False)
+            if held_keys["left mouse"] and me.slot_ready(0):
+                A.use_slot(self, me, 0)
+        yaw, pitch = self.cam.aim(me)
+        it.yaw = yaw
+        it.pitch = pitch
+
+    def _update_hotspot(self, dt):
+        hs = self.hotspot
+        if self.countdown <= 0:
+            hs.update(dt)
+        for key, item in list(self.respawns.items()):
+            item[0] -= dt
+            b = item[1]
+            if item[0] <= 0:
+                del self.respawns[key]
+                pos = self.world.team_spawn_points(1, self.side_of(b.team))[0]
+                pos = Vec3(pos.x + random.uniform(-6, 6), pos.y, pos.z + random.uniform(-3, 3))
+                pos = Vec3(pos.x, self.world.surface_y(pos.x, pos.z) + 0.05, pos.z)
+                self._reset_bird(b, pos, self.base_yaw(b.team))
+                self.fx.ring(b.pos, 3.0, hs.team_color(b.team), 0.7)
+                if b is self.player:
+                    self.cam.yaw = b.yaw
+                    self.hud.announce("СНОВА В БОЮ", "Вперёд, к точкам!", UI["cyan"], 1.4)
+                    self.sfx("spawn", 0.8)
+        if hs.elapsed >= self.md["time_limit"]:
+            pa, pb = hs.pct("A"), hs.pct("B")
+            ta, tb = int(round(pa * 100)), int(round(pb * 100))
+            if abs(pa - pb) < 0.005:
+                self._finish(False, "НИЧЬЯ", f"Удержание {ta}% : {tb}%")
+            else:
+                won = pa > pb
+                self._finish(won, "ПОБЕДА!" if won else "ПОРАЖЕНИЕ", f"Удержание точек {ta}% : {tb}%", slowmo=won)
+        elif not self.ended:
+            left = self.md["time_limit"] - hs.elapsed
+            if 30.0 < left + dt and left <= 30.0:
+                self.hud.announce("30 СЕКУНД!", "Удерживайте точки", UI["amber"], 1.8)
+                self.sfx("warn", 0.8)
+
+    # ── хаос («Обычный») ─────────────────────────────────────────────────
+    def _update_chaos(self, dt):
+        self.chaos_t -= dt
+        if self.chaos_t <= 0:
+            self.chaos_t = random.uniform(*D.CHAOS["every"])
+            self._chaos_event(random.choice(list(D.CHAOS_EVENTS)))
+        if self.meteors:
+            keep = []
+            for m in self.meteors:
+                m[0] -= dt
+                if m[0] <= 0:
+                    self._meteor_hit(m[1])
+                else:
+                    keep.append(m)
+            self.meteors = keep
+
+    def _chaos_area(self):
+        z = self.zone
+        if z is not None and z.active:
+            return z.cx, z.cz, max(8.0, z.radius * 0.8)
+        return 0.0, 0.0, self.world.R * 0.7
+
+    def _chaos_event(self, ev):
+        cfg = D.CHAOS_EVENTS[ev]
+        self.hud.announce(cfg["name"], cfg["sub"], cfg["color"], 2.4)
+        self.sfx("zap", 0.8)
+        cx, cz, rr = self._chaos_area()
+        w = self.world
+        alive = [b for b in self.birds if b.alive]
+        if ev in ("feather_rain", "med_rain"):
+            kind = "feather" if ev == "feather_rain" else "medkit"
+            for _ in range(12 if kind == "feather" else 7):
+                a = random.uniform(0, math.tau)
+                d = math.sqrt(random.random()) * rr
+                x, z = cx + math.cos(a) * d, cz + math.sin(a) * d
+                p = w.drop_pickup(kind, Vec3(x, w.surface_y(x, z) + 2, z))
+                self.fx.burst(p.pos, D.PICKUPS[kind]["color"], 6, 3, 0.5, 0.15, gravity=2)
+        elif ev == "tailwind":
+            for b in alive:
+                b.add_status("sprint", 8.0, amount=1.35)
+        elif ev == "frenzy":
+            for b in alive:
+                b.cds = [0.0] * 6
+                b.skill_cd = 0.0
+                b.add_status("rage", 6.0)
+        elif ev == "meteors":
+            for i in range(10):
+                if alive and random.random() < 0.6:
+                    t = random.choice(alive)
+                    x, z = t.pos.x + random.uniform(-6, 6), t.pos.z + random.uniform(-6, 6)
+                else:
+                    a = random.uniform(0, math.tau)
+                    d = math.sqrt(random.random()) * rr
+                    x, z = cx + math.cos(a) * d, cz + math.sin(a) * d
+                pos = Vec3(x, w.surface_y(x, z), z)
+                delay = 1.0 + i * 0.45
+                self.meteors.append([delay, pos])
+                self.schedule(i * 0.45, lambda p=pos: self.fx.ring(p, 5.0, "#ef4444", 1.0))
+
+    def _meteor_hit(self, pos):
+        self.fx.burst(pos + Vec3(0, 0.5, 0), "#fb923c", 26, 12, 0.7, 0.35)
+        self.fx.sphere(pos, 3.0, "#f97316", 0.35, 0.5)
+        self.shake_at(pos, 0.45)
+        self.sfx_at("meteor", pos, 1.0)
+        for b in self.birds:
+            if not b.alive:
+                continue
+            d = (b.center() - pos).length()
+            if d < 5.5:
+                b.env_kill = "Метеорит"
+                b.take_damage(70.0 * (1.0 - 0.5 * d / 5.5), None, "hit")
+                b.env_kill = None
+        self.hit_breakables_in(pos, 5.0, 60.0, None)
 
     def _update_waves(self, rdt):
         enemies = [b for b in self.birds if b.alive and b.team == "E"]
@@ -1569,30 +2027,52 @@ class Battle:
                 x += 0.2
             if f < D.COMBAT["low_hp"]:
                 x += 0.25
-        if self.mode == "br":
+        if self.mode in ("br", "carpet"):
             alive = sum(1 for b in self.birds if b.alive)
             x += (1 - alive / len(self.birds)) * 0.5
         if self.mode == "waves":
             x += min(0.4, self.wave * 0.03)
-        if self.mode == "team":
-            x += min(0.4, self.time / 300.0)
+        if self.rounds:
+            x += min(0.4, (self.score["A"] + self.score["B"]) * 0.06)
+        if self.hotspot is not None:
+            x += min(0.4, self.hotspot.elapsed / 300.0)
         if self.zone is not None and self.zone.active:
             x += 0.08 * max(0, self.zone.phase)
         self.audio.set_intensity(x)
         climax = False
         if self.zone is not None and self.zone.final:
             climax = True
-        if self.mode in ("br",) and sum(1 for b in self.birds if b.alive) <= 2:
+        if self.mode in ("br", "carpet") and sum(1 for b in self.birds if b.alive) <= 2:
             climax = True
         if self.mode == "waves" and self.wave % D.WAVES["boss_every"] == 0 and \
                 any(b.boss and b.alive for b in self.birds):
             climax = True
-        if self.mode == "team":
-            a = sum(1 for b in self.birds if b.alive and b.team == "A")
-            bb = sum(1 for b in self.birds if b.alive and b.team == "B")
-            climax = climax or (a <= 1 or bb <= 1)
+        if self.rounds:
+            need = self.md["rounds"] - 1
+            climax = climax or (self.score["A"] >= need or self.score["B"] >= need)
+        if self.hotspot is not None:
+            climax = climax or (self.md["time_limit"] - self.hotspot.elapsed < 30)
         self.audio.set_climax(climax)
         self.audio.set_heartbeat(me.alive and me.hp / me.max_hp < D.COMBAT["low_hp"] and not self.ended)
+
+    # ── окно и графика ───────────────────────────────────────────────────
+    def relayout(self):
+        """Пересобрать HUD и паузу под новые пропорции окна."""
+        self.hud.destroy()
+        self.hud = HUD(self)
+        if self.pause_menu is not None:
+            self.pause_menu.destroy()
+            self.pause_menu = PauseMenu(self)
+
+    def apply_quality(self):
+        q = D.graphics(self.settings)
+        self.quality.clear()
+        self.quality.update(q)
+        self.fx.quality = q["particles"]
+        try:
+            self.world._apply_light()
+        except Exception:
+            pass
 
     # ── очистка ──────────────────────────────────────────────────────────
     def destroy(self):
@@ -1608,10 +2088,11 @@ class Battle:
         self.brains = []
         if self.zone is not None:
             self.zone.destroy()
+        if self.hotspot is not None:
+            self.hotspot.destroy()
         self.fx.clear()
         self.world.destroy()
         destroy(self.root)
-        mouse.locked = False
-        mouse.visible = True
+        DSP.set_cursor(False)
         camera.fov = 70
         camera.rotation_z = 0

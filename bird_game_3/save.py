@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — save.py
+BIRD GAME 3 v3.9 — save.py
 Сохранение и загрузка прогресса (save.json рядом с игрой), миграции старых
 форматов, настройки, все операции с прогрессом: покупки, яйца, прокачка,
-эволюция, награды за бой, админ-выдачи. Без Ursina.
+эволюция, награды за бой, звания и Эло, Hyper Bird, админ-выдачи. Без Ursina.
 """
 
 import copy
@@ -24,18 +24,28 @@ DEFAULT_SETTINGS = {
     "music": 0.6,           # музыка 0..1
     "sfx": 0.8,             # звуки 0..1
     "sensitivity": 1.0,     # чувствительность мыши 0.2..3
-    "quality": "medium",    # low / medium / high
+    "quality": "medium",    # low / medium / high / custom (пресет графики)
     "hitboxes": False,      # показывать хитбоксы
     "show_fps": False,      # счётчик FPS
     "invert_y": False,      # инверсия мыши по вертикали
     "camera_shake": 1.0,    # сила тряски камеры 0..1
-    "fullscreen": False,
+    "window_mode": "windowed",   # windowed / borderless / fullscreen
+    "window_size": None,         # [w, h] оконного режима (запоминается)
+    "gfx_vsync": True,           # вертикальная синхронизация (после перезапуска)
+    "gfx_fps_limit": 0,          # ограничение FPS, 0 — нет
 }
+DEFAULT_SETTINGS.update(D.QUALITY_PRESETS["medium"]["gfx"])
 
 SETTING_LIMITS = {
     "master": (0.0, 1.0), "music": (0.0, 1.0), "sfx": (0.0, 1.0),
     "sensitivity": (0.2, 3.0), "camera_shake": (0.0, 1.0),
 }
+for _k, (_lo, _hi, _lbl, _fmt, _when) in D.GFX_LIMITS.items():
+    if _fmt not in ("bool", "choice"):
+        SETTING_LIMITS[_k] = (float(_lo), float(_hi))
+BOOL_SETTINGS = ("hitboxes", "show_fps", "invert_y", "gfx_vsync") + tuple(
+    k for k, v in D.GFX_LIMITS.items() if v[3] == "bool")
+RANKED_MODES = [m for m in D.MODE_ORDER if D.MODES[m].get("ranked") == "rank"]
 
 
 def default_bird_state(bird_id):
@@ -76,10 +86,18 @@ def default_save():
         "selected": D.STARTING_BIRDS[0],
         "pity": D.new_pity(),
         "stats": default_stats(),
-        "last": {"mode": "br", "map": "city", "difficulty": "normal", "battle_track": -1},
+        "last": default_last(),
         "settings": dict(DEFAULT_SETTINGS),
         "seen_version": "",
+        "hyper_until": 0.0,
+        "ranks": {m: D.new_rank_state() for m in RANKED_MODES},
+        "premier": D.new_elo_state(),
     }
+
+
+def default_last():
+    return {"cat": "casual", "mode": "br", "map": "city", "difficulty": "normal", "battle_track": -1,
+            "maps": {m: list(D.maps_for_mode(m)) for m in D.MODE_ORDER}}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -87,7 +105,9 @@ def default_save():
 #  v1: {"coins", "owned": [ids], "levels": {id: lvl}, "selected"}
 #  v2: birds: {id: {"level", "xp", "stars"}}, "feathers", "mutagens": int
 #  v3: как v2 + "pity": int (один счётчик), без skin/evolved
-#  v4: текущая схема
+#  v4: + skin/evolved, пити по редкостям, settings.fullscreen, режим "team"
+#  v5: текущая схема — категории режимов, звания, Эло, Hyper Bird, режим окна,
+#      тонкие настройки графики
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _migrate_v1(s):
@@ -130,7 +150,27 @@ def _migrate_v3(s):
     return s
 
 
-MIGRATIONS = {1: _migrate_v1, 2: _migrate_v2, 3: _migrate_v3}
+def _migrate_v4(s):
+    s = dict(s)
+    st = dict(s.get("settings", {}))
+    if st.pop("fullscreen", False):
+        st["window_mode"] = "fullscreen"
+    q = st.get("quality", "medium")
+    if q in D.QUALITY_PRESETS:
+        for k, v in D.QUALITY_PRESETS[q]["gfx"].items():
+            st.setdefault(k, v)
+    s["settings"] = st
+    last = dict(s.get("last", {}))
+    if last.get("mode") == "team":
+        last["mode"] = "comp"
+    if last.get("mode") in D.MODES:
+        last["cat"] = D.mode_category(last["mode"])
+    s["last"] = last
+    s["version"] = 5
+    return s
+
+
+MIGRATIONS = {1: _migrate_v1, 2: _migrate_v2, 3: _migrate_v3, 4: _migrate_v4}
 
 
 def migrate(s):
@@ -194,14 +234,39 @@ def sanitize(s):
     s["stats"] = stats
 
     last = base["last"]
-    last.update(dict(s.get("last", {})))
+    src = dict(s.get("last", {}))
+    maps_src = src.pop("maps", {}) if isinstance(src.get("maps"), dict) else {}
+    src.pop("maps", None)
+    last.update(src)
     if last["mode"] not in D.MODES:
         last["mode"] = "br"
+    if last["cat"] not in D.CATEGORY_BY_ID or last["mode"] not in D.CATEGORY_BY_ID[last["cat"]]["modes"]:
+        last["cat"] = D.mode_category(last["mode"])
     if last["map"] not in D.maps_for_mode(last["mode"]):
         last["map"] = D.maps_for_mode(last["mode"])[0]
     if last["difficulty"] not in D.DIFFICULTIES:
         last["difficulty"] = "normal"
+    for m, lst in maps_src.items():
+        if m in D.MODES and isinstance(lst, list):
+            last["maps"][m] = [x for x in lst if x in D.maps_for_mode(m)]
     s["last"] = last
+
+    try:
+        s["hyper_until"] = float(s.get("hyper_until", 0.0))
+    except (TypeError, ValueError):
+        s["hyper_until"] = 0.0
+    ranks = {}
+    for m in RANKED_MODES:
+        st = D.new_rank_state()
+        st.update({k: int(v) for k, v in dict(dict(s.get("ranks", {})).get(m, {})).items() if k in st})
+        st["rank"] = int(D.clamp(st["rank"], 0, len(D.RANKS) - 1))
+        st["rp"] = int(D.clamp(st["rp"], 0, 100))
+        ranks[m] = st
+    s["ranks"] = ranks
+    pr = D.new_elo_state()
+    pr.update({k: int(v) for k, v in dict(s.get("premier", {})).items() if k in pr})
+    pr["elo"] = max(0, pr["elo"])
+    s["premier"] = pr
 
     st = dict(DEFAULT_SETTINGS)
     st.update({k: v for k, v in dict(s.get("settings", {})).items() if k in DEFAULT_SETTINGS})
@@ -210,10 +275,21 @@ def sanitize(s):
             st[k] = float(D.clamp(float(st[k]), lo, hi))
         except (TypeError, ValueError):
             st[k] = DEFAULT_SETTINGS[k]
-    if st["quality"] not in D.QUALITY_PRESETS:
+    if st["quality"] not in D.QUALITY_PRESETS and st["quality"] != "custom":
         st["quality"] = "medium"
-    for k in ("hitboxes", "show_fps", "invert_y", "fullscreen"):
+    for k in BOOL_SETTINGS:
         st[k] = bool(st[k])
+    if st["window_mode"] not in [m for m, _ in D.WINDOW_MODE_OPTIONS]:
+        st["window_mode"] = "windowed"
+    ws = st.get("window_size")
+    if not (isinstance(ws, (list, tuple)) and len(ws) == 2 and all(isinstance(v, (int, float)) for v in ws)):
+        st["window_size"] = None
+    else:
+        st["window_size"] = [int(D.clamp(ws[0], 640, 7680)), int(D.clamp(ws[1], 400, 4320))]
+    if st["gfx_msaa"] not in [v for v, _ in D.MSAA_OPTIONS]:
+        st["gfx_msaa"] = 0
+    if st["gfx_fps_limit"] not in [v for v, _ in D.FPS_LIMIT_OPTIONS]:
+        st["gfx_fps_limit"] = 0
     s["settings"] = st
     return s
 
@@ -286,6 +362,8 @@ class SaveManager:
 
     def reset(self, keep_settings=True):
         settings = dict(self.data["settings"]) if keep_settings else dict(DEFAULT_SETTINGS)
+        if not keep_settings:
+            settings["window_mode"] = self.data["settings"].get("window_mode", "windowed")
         self.data = default_save()
         self.data["settings"] = settings
         self.save()
@@ -333,11 +411,72 @@ class SaveManager:
         if key in SETTING_LIMITS:
             lo, hi = SETTING_LIMITS[key]
             value = float(D.clamp(float(value), lo, hi))
-        self.data["settings"][key] = value
+        st = self.data["settings"]
+        st[key] = value
+        if key == "quality" and value in D.QUALITY_PRESETS:
+            st.update(D.QUALITY_PRESETS[value]["gfx"])
+        elif key in D.GFX_LIMITS:
+            q = st.get("quality")
+            if not (q in D.QUALITY_PRESETS and D.preset_matches(st, q)):
+                st["quality"] = next((p for p in D.QUALITY_ORDER if D.preset_matches(st, p)), "custom")
         self.mark()
 
-    def set_last(self, mode=None, map_id=None, difficulty=None, battle_track=None):
+    # ── режимы: выбор карт, звания, Эло, Hyper Bird ─────────────────────────
+    def selected_maps(self, mode):
+        lst = self.data["last"]["maps"].get(mode)
+        if lst is None:
+            lst = list(D.maps_for_mode(mode))
+            self.data["last"]["maps"][mode] = lst
+        return lst
+
+    def toggle_map(self, mode, map_id):
+        lst = self.selected_maps(mode)
+        if map_id in lst:
+            lst.remove(map_id)
+        elif map_id in D.maps_for_mode(mode):
+            lst.append(map_id)
+        self.mark()
+        return map_id in lst
+
+    def set_maps(self, mode, maps):
+        self.data["last"]["maps"][mode] = [m for m in maps if m in D.maps_for_mode(mode)]
+        self.mark()
+
+    def hyper_left(self, now=None):
+        return max(0.0, self.data.get("hyper_until", 0.0) - (now or time.time()))
+
+    def hyper_active(self, now=None):
+        return self.hyper_left(now) > 0
+
+    def buy_hyper(self, now=None):
+        """Купить/продлить Hyper Bird на час. Возвращает True при успехе."""
+        price = D.HYPER["price"]
+        if self.data["feathers"] < price:
+            return False
+        now = now or time.time()
+        self.data["feathers"] -= price
+        self.data["hyper_until"] = max(self.data.get("hyper_until", 0.0), now) + D.HYPER["duration"]
+        self.mark()
+        self.save()
+        return True
+
+    def rank_state(self, mode):
+        if D.MODES.get(mode, {}).get("ranked") == "elo":
+            return self.data["premier"]
+        return self.data["ranks"].setdefault(mode, D.new_rank_state())
+
+    def ranked_difficulty(self, mode):
+        r = D.MODES.get(mode, {}).get("ranked")
+        if r == "elo":
+            return D.elo_difficulty(self.data["premier"])
+        if r == "rank":
+            return D.rank_difficulty(self.rank_state(mode))
+        return None
+
+    def set_last(self, mode=None, map_id=None, difficulty=None, battle_track=None, cat=None):
         last = self.data["last"]
+        if cat is not None:
+            last["cat"] = cat
         if mode is not None:
             last["mode"] = mode
         if map_id is not None:
@@ -506,12 +645,42 @@ class SaveManager:
             s["wins"] += 1
         if result.get("died"):
             s["deaths"] += 1
-        if result.get("mode") == "br" and result.get("place", 99) <= 3:
+        if result.get("mode") in ("br", "carpet") and result.get("place", 99) <= 3:
             s["top3"] += 1
         if result.get("mode") == "waves":
             s["best_wave"] = max(s["best_wave"], int(result.get("wave", 0)))
+        msgs = []
+        mode = result.get("mode")
+        ranked = D.MODES.get(mode, {}).get("ranked")
+        if ranked and not result.get("abandoned"):
+            rf, ra = int(result.get("rounds_for", 0)), int(result.get("rounds_against", 0))
+            if ranked == "elo":
+                before = dict(self.data["premier"])
+                st2, m2, delta = D.elo_update(before, bool(result.get("won")), rf, ra)
+                self.data["premier"] = st2
+                result["rank_before"], result["rank_after"], result["elo_delta"] = before, dict(st2), delta
+            else:
+                before = dict(self.rank_state(mode))
+                st2, m2 = D.rank_update(before, bool(result.get("won")), rf, ra)
+                self.data["ranks"][mode] = st2
+                result["rank_before"], result["rank_after"] = before, dict(st2)
+            msgs += m2
+        elif ranked and result.get("abandoned"):
+            # досрочный выход из рейтингового матча — как поражение
+            if ranked == "elo":
+                before = dict(self.data["premier"])
+                st2, m2, delta = D.elo_update(before, False, 0, D.MODES[mode]["rounds"])
+                self.data["premier"] = st2
+                result["rank_before"], result["rank_after"], result["elo_delta"] = before, dict(st2), delta
+            else:
+                before = dict(self.rank_state(mode))
+                st2, m2 = D.rank_update(before, False, 0, D.MODES[mode]["rounds"])
+                self.data["ranks"][mode] = st2
+                result["rank_before"], result["rank_after"] = before, dict(st2)
+            msgs += m2
         self.mark()
         self.save()
+        return msgs
 
     def next_hint(self, bird_id):
         st = self.bird(bird_id)

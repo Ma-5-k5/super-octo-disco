@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — main.py
+BIRD GAME 3 v3.9 — main.py
 Точка входа: окно Ursina, загрузка (генерация звука, превью птиц),
-переключение экранов, запуск/завершение боя, тосты, модалки, автосейв.
+переключение экранов, запуск/завершение боя, тосты, модалки, автосейв,
+режим окна и перестройка интерфейса при изменении размера окна.
 
 Запуск:  python main.py
 """
@@ -17,13 +18,14 @@ os.chdir(GAME_DIR)
 if GAME_DIR not in sys.path:
     sys.path.insert(0, GAME_DIR)
 
-from ursina import Ursina, Entity, window, camera, application, mouse, Texture, destroy, time as utime  # noqa: E402
+from ursina import Ursina, Entity, window, camera, application, Texture, destroy, time as utime  # noqa: E402
 
 import data as D  # noqa: E402
 from save import SaveManager  # noqa: E402
 import audio as A  # noqa: E402
 import models as M  # noqa: E402
 import ui as U  # noqa: E402
+import display as DSP  # noqa: E402
 
 UI = D.UI
 
@@ -52,9 +54,21 @@ class Game:
     def __init__(self):
         self.save = SaveManager(os.path.join(GAME_DIR, "save.json"))
         st = self.save.settings
+        DSP.engine_prefs(st)
+        icon = DSP.make_icon(GAME_DIR)
+        kw = DSP.startup_kwargs(st, icon)
         self.app = Ursina(title=f"{D.GAME_TITLE} {D.VERSION_FULL}", development_mode=False,
-                          fullscreen=bool(st.get("fullscreen")), size=None if st.get("fullscreen") else (1280, 720),
-                          vsync=True, show_ursina_splash=False, borderless=False)
+                          vsync=bool(st.get("gfx_vsync", True)), show_ursina_splash=False, **kw)
+        DSP.apply_window_mode(st.get("window_mode", "windowed"), st)
+        DSP.scrub()
+        DSP.set_cursor(False, force=True)
+        DSP.install_resize_hook(self._on_resize)
+        DSP.install_fast_loop(self.app)
+        DSP.apply_fps_limit(st.get("gfx_fps_limit", 0))
+        DSP.enable_msaa(st)
+        self._resize_t = -1.0
+        self._last_size = DSP.current_size()
+        self._layout_size = self._last_size
         window.color = M.col(UI["bg"])
         try:
             window.exit_button.enabled = False
@@ -168,7 +182,7 @@ class Game:
 
     # ── экраны ───────────────────────────────────────────────────────────
     def quality(self):
-        return D.QUALITY_PRESETS.get(self.save.settings.get("quality", "medium"), D.QUALITY_PRESETS["medium"])
+        return D.graphics(self.save.settings)
 
     def goto(self, name, **kw):
         if self.admin is not None:
@@ -178,12 +192,12 @@ class Game:
         if self.screen is not None:
             self.screen.destroy()
             self.screen = None
-        mouse.locked = False
-        mouse.visible = True
+        DSP.set_cursor(False)
         window.fps_counter.enabled = bool(self.save.settings.get("show_fps"))
         cls = {
             "menu": U.MenuScreen, "hangar": U.HangarScreen, "shop": U.ShopScreen,
-            "select": U.SelectScreen, "settings": U.SettingsScreen, "results": U.ResultsScreen,
+            "play": U.PlayScreen, "select": U.PlayScreen, "settings": U.SettingsScreen,
+            "results": U.ResultsScreen,
         }[name]
         self.screen_name = name
         self.screen_kw = kw
@@ -215,8 +229,10 @@ class Game:
         self.audio.stop_music()
         window.fps_counter.enabled = False
         md = D.MODES[mode]
-        self.loading = U.LoadingScreen(f"{md['name']} · {D.MAPS[map_id]['name']}",
-                                       subtitle=D.DIFFICULTIES[difficulty]["name"])
+        sub = D.DIFFICULTIES[difficulty]["name"]
+        if md.get("ranked"):
+            sub = "Подбор по " + ("рейтингу Эло" if md["ranked"] == "elo" else "званию") + f" · соперники: {sub}"
+        self.loading = U.LoadingScreen(f"{md['name']} · {D.MAPS[map_id]['name']}", subtitle=sub)
 
         def progress(f, s):
             if self.loading:
@@ -243,6 +259,21 @@ class Game:
         if self.loading:
             self.loading.destroy()
             self.loading = None
+
+    def play_again(self, result):
+        """«Ещё раз» с экрана итогов: та же категория, случайная карта из отмеченных."""
+        mode = result["mode"]
+        md = D.MODES[mode]
+        if md["cat"] == "competitive" and not self.save.hyper_active():
+            self.goto("play")
+            self.toast("Статус Hyper Bird закончился — продлите его на экране «Играть»", UI["amber"])
+            return
+        maps = self.save.selected_maps(mode) or D.maps_for_mode(mode)
+        import random as _r
+        mp = _r.choice(maps)
+        diff = self.save.ranked_difficulty(mode) or result.get("difficulty", "normal")
+        self.save.set_last(mode=mode, map_id=mp, cat=md["cat"])
+        self.start_battle(mode, mp, diff)
 
     def end_battle(self, result):
         """Вызывается боем; реальная смена экрана — в начале следующего кадра."""
@@ -292,8 +323,7 @@ class Game:
     def modal(self, title, text, on_yes=None, yes="ДА", no="ОТМЕНА", on_no=None, danger=False):
         m = U.Modal(self, title, text, on_yes=on_yes, on_no=on_no, yes=yes, no=no, danger=danger)
         self.modals.append(m)
-        mouse.locked = False
-        mouse.visible = True
+        DSP.set_cursor(False)
         return m
 
     def close_modal(self, m):
@@ -301,8 +331,7 @@ class Game:
             self.modals.remove(m)
             m.destroy()
         if self.battle is not None and not self.modals and not self.battle.paused and not self.battle.ended:
-            mouse.locked = True
-            mouse.visible = False
+            DSP.set_cursor(True)
 
     def modal_open(self):
         return bool(self.modals)
@@ -341,15 +370,76 @@ class Game:
     def set_setting(self, key, value):
         self.save.set_setting(key, value)
         v = self.save.settings.get(key)
-        if key == "fullscreen":
-            try:
-                window.fullscreen = bool(v)
-            except Exception:
-                pass
+        if key in ("window_mode", "window_size"):
+            DSP.apply_window_mode(self.save.settings.get("window_mode", "windowed"), self.save.settings)
+        elif key == "gfx_fps_limit":
+            DSP.apply_fps_limit(v)
         elif key == "show_fps":
             window.fps_counter.enabled = bool(v) and self.battle is None
-        elif key == "quality" and self.stage is not None:
-            self.stage.fx.quality = self.quality()["particles"]
+        if key == "quality" or key.startswith("gfx_"):
+            if self.stage is not None:
+                self.stage.fx.quality = self.quality()["particles"]
+                self.stage.apply_quality()
+            if self.battle is not None:
+                self.battle.apply_quality()
+
+    # ── размер окна ──────────────────────────────────────────────────────
+    def _on_resize(self, aspect):
+        """Событие смены пропорций приходит много раз, пока окно тянут мышью —
+        перестраиваем интерфейс один раз, когда размер устоялся."""
+        self._resize_t = 0.12
+
+    def _tick_resize(self, dt):
+        if self._resize_t < 0:
+            size = DSP.current_size()
+            if size != self._last_size:
+                self._last_size = size
+                if self.save.settings.get("window_mode", "windowed") == "windowed" and not DSP.is_minimized():
+                    self.save.settings["window_size"] = [int(size[0]), int(size[1])]
+                    self.save.dirty = True
+            return
+        self._resize_t -= dt
+        if self._resize_t >= 0:
+            return
+        self._resize_t = -1.0
+        self.relayout()
+
+    def relayout(self):
+        """Пересобрать текущий экран под новые пропорции, сохранив его состояние."""
+        if DSP.is_minimized():
+            return
+        size = DSP.current_size()
+        if size == self._layout_size:
+            return
+        self._layout_size = size
+        if self.boot is not None and self.loading is not None:
+            self.loading.relayout()
+            return
+        if self.battle is not None:
+            self.battle.relayout()
+        elif self.loading is not None:
+            self.loading.relayout()
+        elif self.screen is not None:
+            sc = self.screen
+            if getattr(sc, "busy", lambda: False)():
+                self._layout_size = None
+                self._resize_t = 0.3
+                return
+            state = sc.get_state() if hasattr(sc, "get_state") else None
+            sc.destroy()
+            self.screen = None
+            cls = type(sc)
+            self.screen = cls(self, **self.screen_kw)
+            if state is not None and hasattr(self.screen, "set_state"):
+                self.screen.set_state(state)
+        if self.admin is not None:
+            self.admin.destroy()
+            self.admin = U.AdminPanel(self)
+        for t in self.toasts:
+            t.x0 = -U.ar() / 2 + 0.02
+            t.x = t.x0
+        if self.stage is not None:
+            self.stage.relayout()
 
     # ── кадр ─────────────────────────────────────────────────────────────
     def update(self, dt):
@@ -357,6 +447,7 @@ class Game:
             return
         self.save.autosave(dt)
         self.audio.update(dt)
+        self._tick_resize(dt)
         if self.boot is not None:
             try:
                 next(self.boot)

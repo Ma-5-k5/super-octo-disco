@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — entities.py
+BIRD GAME 3 v3.9 — entities.py
 Птица в бою: лётная физика со сваливанием, бег/посадка/провода, стамина и
 спринт, статусы и стихии, урон/щиты/блок, возрождение, табличка с именем.
 Снаряды: болты, перья, сферы, метеоры — с самонаведением и пробитием.
@@ -86,7 +86,8 @@ class Bird:
         self.dmg = st["dmg"] * dmg_mul
         self.spd = st["spd"]
         self.power = st["power"]
-        self.flies = D.can_fly(bird_id, evolved)
+        self.native_ground = not D.can_fly(bird_id, evolved)
+        self.flies = (not self.native_ground) and not getattr(battle, "no_flight", False)
         self.element = self.b.get("dot")
         self.size = self.b.get("size", 1.0) * size_mul
         self.r = 0.55 * self.size
@@ -137,8 +138,10 @@ class Bird:
         self.wind_k = 0.0
         # модель
         self.model = M.BirdModel(bird_id, skin, evolved, parent=battle.root,
-                                 particles=battle.quality["particles"] > 0.3)
+                                 particles=battle.quality["bird_fx"])
         self.model.scale = 1.15 * self.size
+        self._lod_acc = 0.0
+        self._hidden_far = False
         self.model.position = self.pos
         self.model.rotation_y = yaw
         self.plate = None
@@ -151,7 +154,7 @@ class Bird:
         self.plate = Entity(parent=self.battle.root, billboard=True)
         self.plate_h = h
         c = D.UI["enemy"]
-        if self.battle.mode == "team" and self.team == self.battle.player_team:
+        if self.battle.teams and self.team == self.battle.player_team:
             c = D.UI["ally"]
         if self.boss:
             c = D.UI["amber"]
@@ -175,7 +178,7 @@ class Bird:
             self.plate.enabled = False
             return
         d = (self.pos - cam_pos).length()
-        show = d < 75 or self.boss
+        show = d < self.battle.quality["plate_dist"] or self.boss
         if show and not self.battle.can_see(self):
             show = False
         self.plate.enabled = show
@@ -241,6 +244,8 @@ class Bird:
             m *= 1.0 - s.get("amount", 0.4)
         if self.blocking:
             m *= 1.0 - self.cls_skill.get("slow", 0.6)
+        if "sprint" in self.status:
+            m *= self.status["sprint"].get("amount", 1.35)
         return m
 
     # ── урон и лечение ───────────────────────────────────────────────────
@@ -582,6 +587,27 @@ class Bird:
     def _update_model(self, dt):
         m = self.model
         m.position = self.pos
+        if not self.is_player:
+            # LOD: дальние птицы анимируются реже, совсем дальние не рисуются
+            cp = self.battle.cam_pos
+            dx, dy, dz = self.pos.x - cp.x, self.pos.y - cp.y, self.pos.z - cp.z
+            d2 = dx * dx + dy * dy + dz * dz
+            q = self.battle.quality
+            vd = q["view_dist"]
+            hide = d2 > vd * vd and not self.boss
+            if hide != self._hidden_far:
+                self._hidden_far = hide
+                m.visible = not hide
+            if hide:
+                m.rotation_y = self.body_yaw
+                return
+            lod = q["bots_lod"]
+            if d2 > lod * lod:
+                self._lod_acc += dt
+                if self._lod_acc < 0.1:
+                    return
+                dt = self._lod_acc
+            self._lod_acc = 0.0
         hs = math.hypot(self.vel.x, self.vel.z)
         if self.state == "fly":
             if hs > 1.0:

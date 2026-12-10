@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — ai.py
+BIRD GAME 3 v3.9 — ai.py
 Мозг бота: выбор цели (без «двое на одного»), бегство из зоны, лечение
 (способностями и аптечками), отступление, применение способностей по
-дистанции, облёт препятствий, лут ящиков, борьба с застреванием.
+дистанции, облёт препятствий, лут ящиков, борьба с застреванием,
+захват и защита точек «Хот-Спота», игра от базы в раундах.
 """
 
 import math
@@ -106,6 +107,24 @@ class BotBrain:
                 return
         # союзники-лекари лечат команду
         self._support_allies()
+
+        # Хот-Спот: точка важнее погони за дальней целью
+        hs = getattr(bt, "hotspot", None)
+        if hs is not None:
+            pt = hs.objective_for(b)
+            if pt is not None:
+                d_pt = math.hypot(b.pos.x - pt["x"], b.pos.z - pt["z"])
+                near_t = t is not None and (t.pos - b.pos).length() < (18 if d_pt < pt["r"] + 4 else 12)
+                if not near_t:
+                    self.mode = "objective"
+                    a = random.uniform(0, math.tau)
+                    rr = random.uniform(0, pt["r"] * 0.6)
+                    gx, gz = pt["x"] + math.cos(a) * rr, pt["z"] + math.sin(a) * rr
+                    hover = 1.2 if (b.flies and d_pt < pt["r"]) else (6.0 if b.flies else 0.5)
+                    self.goal = Vec3(gx, pt["y"] + hover, gz)
+                    if t is not None and (t.pos - b.pos).length() < 25:
+                        self._abilities_while_moving()
+                    return
 
         if t is not None:
             self.mode = "fight"
@@ -211,7 +230,7 @@ class BotBrain:
     def _support_allies(self):
         b = self.bird
         bt = self.battle
-        if bt.mode != "team":
+        if not bt.teams:
             return
         low = [a for a in bt.allies_of(b, include_self=False) if a.hp / a.max_hp < 0.5 and
                (a.pos - b.pos).length() < 12]
@@ -302,7 +321,7 @@ class BotBrain:
             if random.random() > chance:
                 continue
             if kind == "heal":
-                if hpf < 0.6 or (bt.mode == "team" and any(x.hp / x.max_hp < 0.5 for x in bt.allies_of(b))):
+                if hpf < 0.6 or (bt.teams and any(x.hp / x.max_hp < 0.5 for x in bt.allies_of(b))):
                     A.use_slot(bt, b, i)
                     used = True
                     break
@@ -422,6 +441,13 @@ class BotBrain:
             else:
                 it.up = False
             it.down = False
+            if self.mode == "objective" and self.goal is not None:
+                # сесть на точку и держать её
+                gd = math.hypot(b.pos.x - self.goal.x, b.pos.z - self.goal.z)
+                if gd < 8.0:
+                    it.up = False
+                    it.down = b.state == "fly"
+                    it.fwd = 0.0 if gd < 1.5 else 0.45
         else:
             # наземные: бег, прыжки
             ahead = b.pos + flat_dir(b.yaw) * 1.5 + Vec3(0, 0.6, 0)
