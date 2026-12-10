@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — abilities.py
+BIRD GAME 3 v3.9 — abilities.py
 Реализация всех 33 типов способностей (по kind из data.ABILITIES) и шести
 навыков классов. Таймеры — через battle.schedule().
 """

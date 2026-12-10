@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.8 — audio.py
+BIRD GAME 3 v3.9 — audio.py
 Весь звук синтезируется numpy-ом и при первом запуске пишется в .wav в папку audio/
 (дальше — из кэша). Проигрывание — через ursina.Audio.
 

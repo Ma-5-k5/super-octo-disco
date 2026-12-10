@@ -20,7 +20,7 @@ import os
 import sys
 
 from panda3d.core import WindowProperties, Filename, loadPrcFileData, ClockObject, AntialiasAttrib
-from ursina import window, mouse, camera, application
+from ursina import window, mouse, camera, application, Vec3
 
 WINDOW_MODES = [("windowed", "Оконный"), ("borderless", "Без рамки"), ("fullscreen", "Полный экран")]
 
@@ -284,6 +284,29 @@ def _has_update(e):
     return v or ("update" in e.__dict__) or bool(e.scripts)
 
 
+def _mouse_update():
+    """Мышь: в меню — штатно (наведение на кнопки); в бою, когда курсор захвачен,
+    нужна только скорость — без луча-пикера по всей сцене и перебора сущностей."""
+    m = mouse
+    if not _cursor["locked"]:
+        m.update()
+        return
+    if application.window_type != "onscreen":
+        return
+    if not m.enabled or not m._mouse_watcher.has_mouse() or m._locked_mouse_last_frame:
+        m.velocity = Vec3(0, 0, 0)
+        m._locked_mouse_last_frame = False
+        return
+    m.moving = m.x + m.y != m.prev_x + m.prev_y
+    if m.moving:
+        m.velocity = m.position
+        m.position = (0, 0)
+    else:
+        m.velocity = Vec3(0, 0, 0)
+    m.prev_x = m.x
+    m.prev_y = m.y
+
+
 def install_fast_loop(app):
     from ursina import scene
     from ursina import time as utime
@@ -293,13 +316,16 @@ def install_fast_loop(app):
         unlit_with_fog_shader.continuous_input.clear()
     except Exception:
         pass
+    # мир игры не кликается мышью (свои лучи и коллизии) — пикер только по интерфейсу
+    mouse.traverse_target = None
     clock = ClockObject.getGlobalClock()
+    cache = {"key": None, "list": [], "n": 0}
 
     def _fast_update(task=None):
         if application.calculate_dt:
             utime.dt_unscaled = clock.getDt()
             utime.dt = utime.dt_unscaled * application.time_scale
-        mouse.update()
+        _mouse_update()
         for seq in application.sequences:
             seq.update()
         marked = scene._entities_marked_for_removal
@@ -308,7 +334,16 @@ def install_fast_loop(app):
             scene.entities = [e for e in scene.entities if id(e) not in ms]
             marked.clear()
         paused = application.paused
-        for e in [e for e in scene.entities if _has_update(e)]:
+        # список «у кого есть update()» пересобирается, только когда меняется состав сцены
+        # (новые сущности добавляются в конец списка) и на всякий случай раз в 30 кадров
+        ents = scene.entities
+        key = (id(ents), len(ents), id(ents[-1]) if ents else 0)
+        cache["n"] += 1
+        if key != cache["key"] or cache["n"] >= 30:
+            cache["key"] = key
+            cache["n"] = 0
+            cache["list"] = [e for e in ents if _has_update(e)]
+        for e in list(cache["list"]):
             if not e or not e.enabled or e.ignore:
                 continue
             if paused and e.ignore_paused is False:

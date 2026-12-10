@@ -325,10 +325,35 @@ class SaveManager:
                     self.load_error = f"{os.path.basename(p)}: {e}"
         if raw is None:
             self.data = default_save()
+            self._apply_install_settings()
             self.dirty = True
         else:
             self.data = migrate(raw)
         return self.data
+
+    def _apply_install_settings(self):
+        """Первый запуск после установщика: взять выбранные там настройки
+        (пресет графики, режим окна, громкость) из install_settings.json."""
+        p = os.path.join(os.path.dirname(os.path.abspath(self.path)), "install_settings.json")
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                extra = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(extra, dict):
+            return
+        if extra.get("quality") in D.QUALITY_PRESETS:
+            self.set_setting("quality", extra["quality"])
+        for k, v in extra.items():
+            if k == "quality" or k not in DEFAULT_SETTINGS:
+                continue
+            if k == "window_mode" and v not in ("windowed", "borderless", "fullscreen"):
+                continue
+            if k in BOOL_SETTINGS:
+                v = bool(v)
+            elif isinstance(DEFAULT_SETTINGS[k], (int, float)) and not isinstance(v, (int, float)):
+                continue
+            self.set_setting(k, v)
 
     def save(self):
         self.data["saved"] = time.time()
