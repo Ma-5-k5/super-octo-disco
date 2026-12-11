@@ -19,7 +19,7 @@ Add-Type -AssemblyName System.Drawing
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
 $GameName   = "BIRD GAME 3"
-$GameVer    = "3.9"
+$GameVer    = "3.10"
 $PyVersion  = "3.12.10"
 $PyUrl      = "https://www.python.org/ftp/python/$PyVersion/python-$PyVersion-amd64.exe"
 $SrcDir     = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)

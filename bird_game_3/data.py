@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — data.py
+BIRD GAME 3 v3.10 — data.py
 Чистые данные и формулы игры. Без импорта Ursina.
 
 Содержимое:
@@ -25,8 +25,9 @@ import random
 # ═══════════════════════════════════════════════════════════════════════════
 
 GAME_TITLE = "BIRD GAME 3"
-VERSION = "3.9"
-VERSION_FULL = "v3.9"
+VERSION = "3.10"
+VERSION_FULL = "v3.10"
+BUILD_ID = "310-0b1d"
 SAVE_VERSION = 5  # версия схемы save.json (миграции — в save.py)
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -701,7 +702,7 @@ ITEMS = {
         "desc": "Нужно для получения ★6 (Рубин).",
     },
     "mutagen": {
-        "name": "Мутаген", "icon": "🧬", "price": 15000, "kind": "mutagen",
+        "name": "Мутаген", "icon": "🧬", "price": 1000, "kind": "mutagen",
         "star": 0, "color": "#4ade80",
         "desc": "Разовый. Эволюция птицы 50 уровня с ★6. Звёзды и уровни не сбрасываются.",
     },
@@ -1248,18 +1249,93 @@ SKINS = {
         {"id": "aurora", "name": "Аврора",
          "col": {"body": "#7b5cff", "belly": "#c7f2ff", "wing": "#5b8cff", "accent": "#ff4fd8"},
          "glow": "#22d3ee"},
+        {"id": "ruby", "name": "Рубин",
+         "col": {"body": "#be123c", "belly": "#ffe4e6", "wing": "#9f1239", "accent": "#fbbf24"},
+         "glow": "#fb7185"},
     ],
     "phoenix": [
         {"id": "flame", "name": "Пламя",
          "col": {"body": "#ff6a1a", "belly": "#ffc23d", "wing": "#ff3d1f",
                  "beak": "#ffd36b", "accent": "#fff2a8"},
          "glow": "#ffb020", "particles": ["#ff8a00", "#ffd000", "#ff3d00", "#fff2a8"]},
-        {"id": "frost", "name": "Холод 🥶",
+        {"id": "frost", "name": "Холод",
          "col": {"body": "#4fc3ff", "belly": "#d6f4ff", "wing": "#2a8cff",
                  "beak": "#e8fbff", "accent": "#ffffff"},
          "glow": "#8be9ff", "particles": ["#a5f3fc", "#e0f2fe", "#38bdf8", "#ffffff"]},
+        {"id": "umbra", "name": "Тень",
+         "col": {"body": "#4c1d95", "belly": "#9333ea", "wing": "#2e1065",
+                 "beak": "#c4b5fd", "accent": "#f5d0fe"},
+         "glow": "#a855f7", "particles": ["#a855f7", "#7c3aed", "#e879f9", "#f5d0fe"]},
     ],
 }
+
+# v3.10: у каждой птицы минимум 2 облика — обычный + один особый
+_EXTRA_SKINS = {
+    "pigeon": {"id": "mail", "name": "Почтовый",
+               "col": {"body": "#eef0f4", "belly": "#ffffff", "wing": "#d6dbe4",
+                       "beak": "#e0a4a4", "accent": "#38bdf8"}},
+    "sparrow": {"id": "track", "name": "Спортивный",
+                "col": {"body": "#2b3a67", "belly": "#f1f5f9", "wing": "#1e2a4a",
+                        "beak": "#1a1a1a", "accent": "#f8fafc"}},
+    "tit": {"id": "azure", "name": "Лазоревка",
+            "col": {"body": "#3b82f6", "belly": "#fde047", "wing": "#2563eb",
+                    "accent": "#0f172a"}},
+    "crow": {"id": "albino", "name": "Альбинос",
+             "col": {"body": "#e5e7eb", "belly": "#f3f4f6", "wing": "#d1d5db",
+                     "beak": "#fca5a5", "accent": "#ef4444"}},
+    "owl": {"id": "snowy", "name": "Полярная",
+            "col": {"body": "#f5f5f4", "belly": "#ffffff", "wing": "#e7e5e4",
+                    "beak": "#1c1917", "accent": "#facc15"}},
+    "woodpecker": {"id": "green", "name": "Зелёный",
+                   "col": {"body": "#4d7c0f", "belly": "#d9f99d", "wing": "#3f6212",
+                           "accent": "#dc2626"}},
+    "penguin": {"id": "emperor", "name": "Императорский",
+                "col": {"body": "#111827", "belly": "#fff7ed", "wing": "#0b1220",
+                        "beak": "#f97316", "accent": "#fb923c"}},
+    "hawk": {"id": "night", "name": "Ночной барон",
+             "col": {"body": "#1e1b2e", "belly": "#c4b5fd", "wing": "#14111f",
+                     "accent": "#e9d5ff"}, "glow": "#a78bfa"},
+    "flamingo": {"id": "neon", "name": "Неон",
+                 "col": {"body": "#a855f7", "belly": "#f0abfc", "wing": "#9333ea",
+                         "beak": "#fdf4ff", "accent": "#0f0f0f"}, "glow": "#e879f9"},
+    "eagle": {"id": "gold", "name": "Золотой",
+              "col": {"body": "#b8860b", "belly": "#daa520", "wing": "#8b6508",
+                      "beak": "#fff3b0", "accent": "#ffd700"},
+              "glow": "#ffd54a", "particles": ["#ffd700", "#fff3b0", "#f59e0b", "#ffffff"]},
+    "kiwi": {"id": "golden", "name": "Золотой киви",
+             "col": {"body": "#a16207", "belly": "#ca8a04", "wing": "#854d0e",
+                     "beak": "#fef08a", "accent": "#422006"}},
+    "seagull": {"id": "storm", "name": "Штормовая",
+                "col": {"body": "#64748b", "belly": "#cbd5e1", "wing": "#334155",
+                        "beak": "#fbbf24", "accent": "#f97316"}},
+    "rooster": {"id": "coal", "name": "Угольный",
+                "col": {"body": "#151515", "belly": "#1f2937", "wing": "#064e3b",
+                        "beak": "#facc15", "accent": "#dc2626"}},
+    "vulture": {"id": "king", "name": "Королевский",
+                "col": {"body": "#f1f5f9", "belly": "#e2e8f0", "wing": "#1e293b",
+                        "beak": "#f97316", "accent": "#f43f5e"}},
+    "peacock": {"id": "white", "name": "Белый",
+                "col": {"body": "#f8fafc", "belly": "#ffffff", "wing": "#e2e8f0",
+                        "beak": "#e7e5e4", "accent": "#cbd5e1"}, "glow": "#e0f2fe"},
+    "swan": {"id": "black", "name": "Чёрный лебедь",
+             "col": {"body": "#18181b", "belly": "#27272a", "wing": "#0b0b0f",
+                     "beak": "#dc2626", "accent": "#f8fafc"}},
+    "falcon": {"id": "gyr", "name": "Кречет",
+               "col": {"body": "#e5e7eb", "belly": "#f8fafc", "wing": "#9ca3af",
+                       "beak": "#facc15", "accent": "#374151"}},
+    "goose": {"id": "grey", "name": "Серый",
+              "col": {"body": "#78716c", "belly": "#d6d3d1", "wing": "#57534e",
+                      "beak": "#f97316", "accent": "#fb923c"}},
+    "cacatua": {"id": "galah", "name": "Гала",
+                "col": {"body": "#f472b6", "belly": "#fbcfe8", "wing": "#9ca3af",
+                        "beak": "#f5f5f4", "accent": "#fda4af"}},
+    "sych": {"id": "moon", "name": "Лунный",
+             "col": {"body": "#475569", "belly": "#cbd5e1", "wing": "#334155",
+                     "beak": "#e2e8f0", "accent": "#93c5fd"}, "glow": "#bfdbfe"},
+}
+for _bid, _sk in _EXTRA_SKINS.items():
+    SKINS.setdefault(_bid, [{"id": "default", "name": "Обычный", "col": {}}]).append(_sk)
+del _bid, _sk
 
 DEFAULT_SKIN = [{"id": "default", "name": "Обычный", "col": {}}]
 
@@ -1287,6 +1363,72 @@ def bird_colors(bird_id, skin_index=0, evolved=False):
     col["glow"] = glow
     col["particles"] = particles
     return col
+
+
+# ── профили анимации ─────────────────────────────────────────────────────
+#  f/a — множители частоты и амплитуды взмахов; glide — доля времени в парении;
+#  soar — парит крыльями «галочкой» (хищники, чайка); gull — крыло-«чайка»;
+#  bound — «ныряющий» полёт мелких (пачка взмахов → крылья прижаты);
+#  elegant — плавный асимметричный мах (Жар-Птица, лебедь); flutter — суетливый;
+#  dart — пикирует, полностью сложив крылья; hover — зависание колибри;
+#  walk — походка (hop/bob/waddle/strut/stilt/scurry/sidestep); look — как часто
+#  оглядывается; swivel — поворот головы почти назад; trail — шлейф в полёте.
+ANIM_DEFAULT = {"f": 1.0, "a": 1.0, "glide": 0.0, "walk": "strut", "look": 1.0}
+ANIM_STYLES = {
+    "pigeon": {"f": 1.0, "a": 1.0, "glide": 0.15, "walk": "bob"},
+    "sparrow": {"f": 1.45, "a": 0.9, "bound": True, "walk": "hop", "look": 1.6, "tail_f": 2.2},
+    "tit": {"f": 1.5, "a": 0.9, "bound": True, "walk": "hop", "look": 1.8, "tail_f": 2.4, "tail_a": 1.6},
+    "crow": {"f": 0.8, "a": 1.1, "glide": 0.3, "walk": "strut", "look": 0.9, "trail": "crow"},
+    "owl": {"f": 0.62, "a": 1.25, "glide": 0.45, "walk": "waddle", "look": 0.5, "swivel": True},
+    "woodpecker": {"f": 1.15, "a": 1.0, "bound": True, "walk": "hop", "look": 1.2, "tap": True},
+    "penguin": {"f": 1.3, "a": 1.0, "walk": "waddle", "look": 0.8},
+    "hawk": {"f": 0.75, "a": 1.1, "glide": 0.5, "soar": True, "look": 0.7, "trail": "wind"},
+    "flamingo": {"f": 0.85, "a": 1.05, "glide": 0.25, "walk": "stilt", "look": 0.6},
+    "eagle": {"f": 0.55, "a": 1.2, "glide": 0.65, "soar": True, "look": 0.6, "trail": "wind"},
+    "hummingbird": {"hover": True, "walk": "hop", "look": 2.2, "trail": "spark"},
+    "phoenix": {"f": 0.42, "a": 1.35, "glide": 0.5, "elegant": True, "walk": "stilt", "look": 0.5,
+                "trail": "fire"},
+    "kiwi": {"walk": "scurry", "look": 1.4},
+    "seagull": {"f": 0.7, "a": 1.0, "glide": 0.6, "soar": True, "gull": True, "look": 1.0},
+    "rooster": {"f": 1.35, "a": 1.25, "flutter": True, "walk": "strut", "look": 1.1},
+    "vulture": {"f": 0.45, "a": 1.05, "glide": 0.75, "soar": True, "walk": "waddle", "look": 0.6,
+                "trail": "dust"},
+    "peacock": {"f": 0.9, "a": 1.1, "glide": 0.2, "walk": "strut", "look": 0.8, "trail": "shimmer"},
+    "swan": {"f": 0.7, "a": 1.2, "glide": 0.3, "elegant": True, "walk": "waddle", "look": 0.5,
+             "trail": "sparkle"},
+    "falcon": {"f": 1.05, "a": 0.95, "glide": 0.3, "dart": True, "look": 1.0, "trail": "wind"},
+    "goose": {"f": 0.85, "a": 1.15, "glide": 0.12, "walk": "waddle", "look": 0.9},
+    "cacatua": {"f": 1.05, "a": 1.05, "glide": 0.1, "walk": "sidestep", "look": 1.3, "crest": True},
+    "sych": {"f": 0.95, "a": 1.15, "glide": 0.3, "walk": "hop", "look": 0.8, "swivel": True},
+}
+
+# особые черты анимации, каждая — +1 балл контента
+ANIM_TRAITS = ("bound", "soar", "gull", "elegant", "flutter", "dart", "hover", "swivel", "tap", "crest")
+BUY_SP_PER_RARITY = 1000        # покупка за свободный опыт: 1000 × редкость
+BUY_FEATHERS_PER_POINT = 1000   # покупка за перья: 1000 × балл контента
+
+
+def bird_content(bird_id):
+    """Баллы контента птицы: скины + анимации + развитие. → (всего, {части})."""
+    b = BIRD_BY_ID[bird_id]
+    st = ANIM_STYLES.get(bird_id, {})
+    skins = len(bird_skins(bird_id))
+    anims = 2                                           # полёт + походка
+    anims += sum(1 for k in ANIM_TRAITS if st.get(k))
+    anims += 1 if st.get("trail") else 0                 # свой шлейф
+    anims += 1 if st.get("glide", 0.0) >= 0.3 else 0     # парение
+    anims += 1 if int(b["shape"].get("neck", 0)) >= 2 else 0   # вытягивание длинной шеи
+    dev = 1 + (2 if b.get("can_evolve") else 0)          # звёзды/уровни + эволюция
+    parts = {"skins": skins, "anims": anims, "dev": dev}
+    return skins + anims + dev, parts
+
+
+def bird_price(bird_id):
+    """Цена прямой покупки: {'sp': …, 'feathers': …, 'points': …}."""
+    b = BIRD_BY_ID[bird_id]
+    pts, parts = bird_content(bird_id)
+    return {"sp": BUY_SP_PER_RARITY * int(b["wG"]), "feathers": BUY_FEATHERS_PER_POINT * pts,
+            "points": pts, "parts": parts}
 
 
 def birds_by_rarity(rarity):
@@ -1683,10 +1825,10 @@ BREAKABLE_RESPAWN = 40.0   # сек — ящики восстанавливаю�
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  КАРТЫ (9)
+#  КАРТЫ (10)
 # ═══════════════════════════════════════════════════════════════════════════
 
-MAP_ORDER = ["city", "canyon", "night", "depot", "lake", "mirage", "pump", "crossing", "heatline"]
+MAP_ORDER = ["city", "canyon", "night", "depot", "lake", "mirage", "harbor", "pump", "crossing", "heatline"]
 
 MAPS = {
     "city": {
@@ -1701,7 +1843,7 @@ MAPS = {
                 "avenue_width": 22.0, "statue": "phoenix_gold", "roof_props": True,
                 "antennas": True, "water_towers": 6},
         "breakables": {"crate": 14, "barrel": 8, "tv": 6}, "pickups": 16,
-        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
+        "modes": ["br", "carpet", "casual5", "waves"],
     },
     "canyon": {
         "name": "Каньон Каркуш", "icon": "🏜️",
@@ -1715,7 +1857,7 @@ MAPS = {
                 "oases": 3, "palms": 34, "rocks": 40, "statue": "crow_stone", "noise_scale": 0.025,
                 "noise_amp": 6.0},
         "breakables": {"crate": 12, "barrel": 10, "tv": 4}, "pickups": 16,
-        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
+        "modes": ["br", "carpet", "casual5", "waves"],
     },
     "night": {
         "name": "Неоновая Чаща", "icon": "🌲",
@@ -1729,7 +1871,7 @@ MAPS = {
                 "mushroom_colors": ["#22d3ee", "#f472b6", "#a3e635", "#c084fc"],
                 "stars": 350, "moon": True, "rocks": 30, "noise_scale": 0.03, "noise_amp": 4.0},
         "breakables": {"crate": 12, "barrel": 8, "tv": 6}, "pickups": 16,
-        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
+        "modes": ["br", "carpet", "casual5", "waves"],
     },
     "depot": {
         "name": "Депо Магистраль", "icon": "🚆",
@@ -1745,7 +1887,7 @@ MAPS = {
                 "wagon_len": 14.0, "lamps": 18, "fence": True, "station": True,
                 "signals": 8, "containers": 10},
         "breakables": {"crate": 16, "barrel": 10, "tv": 4}, "pickups": 16,
-        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
+        "modes": ["br", "carpet", "casual5", "waves"],
     },
     "lake": {
         "name": "Озеро Туманов", "icon": "🌫️",
@@ -1760,7 +1902,7 @@ MAPS = {
                 "pylon_height": 22.0, "wires_perch": True, "wires_shock": False, "reeds": 60,
                 "noise_scale": 0.02, "noise_amp": 3.0},
         "breakables": {"crate": 12, "barrel": 8, "tv": 5}, "pickups": 16,
-        "modes": ["br", "carpet", "comp", "wingman", "duel", "premier", "waves"],
+        "modes": ["br", "carpet", "casual5", "waves"],
     },
     "mirage": {
         "name": "Миражск", "icon": "🕌",
@@ -1786,7 +1928,32 @@ MAPS = {
             "wall_height": (6.0, 14.0), "team_spawns": {"A": (0, 74), "B": (0, -74)},
         },
         "breakables": {"crate": 12, "barrel": 8, "tv": 10}, "pickups": 14,
-        "modes": ["comp", "wingman", "duel", "premier"],
+        "modes": ["casual5", "comp", "wingman", "duel", "premier"],
+    },
+    "harbor": {
+        "name": "Порт Сизый", "icon": "⚓",
+        "desc": "Вечерний порт: контейнерный двор в центре, склад №7 на западе, причал с кранами и "
+                "сухогрузом на востоке. Вторая арена соревновательных матчей.",
+        "radius": 95.0, "ceiling": 55.0,
+        "sky_top": "#312e81", "sky_bottom": "#fb923c", "fog": "#9a7f8f", "fog_density": 0.0055,
+        "ground": "#4b5563", "light": "#ffd9b0", "ambient": "#5b5f7a", "sun_dir": (0.75, -0.55, 0.2),
+        "palette": ["#b91c1c", "#1d4ed8", "#15803d", "#c2410c", "#0f766e", "#a16207", "#6d28d9"],
+        "particles": "mist", "particle_color": "#fde7d6", "time": "sunset",
+        # Оригинальная раскладка: базы на севере и юге, три маршрута — склад, двор, причал.
+        "gen": {
+            "zones": [
+                {"id": "yard",   "name": "Контейнерный двор", "center": (0, 0),    "size": (30, 44)},
+                {"id": "store",  "name": "Склад №7",          "center": (-40, 0),  "size": (22, 40)},
+                {"id": "pier",   "name": "Причал",            "center": (50, 0),   "size": (14, 80)},
+                {"id": "office", "name": "Контора порта",     "center": (-22, 36), "size": (14, 12)},
+                {"id": "fish",   "name": "Рыбный ряд",        "center": (24, -36), "size": (18, 12)},
+                {"id": "north",  "name": "Северные ворота",   "center": (0, 64),   "size": (40, 20)},
+                {"id": "south",  "name": "Южные ворота",      "center": (0, -64),  "size": (40, 20)},
+            ],
+            "sea_x": 57.0, "water": "#1e5a7a", "team_spawns": {"A": (0, 74), "B": (0, -74)},
+        },
+        "breakables": {"crate": 14, "barrel": 10, "tv": 4}, "pickups": 14,
+        "modes": ["casual5", "comp", "wingman", "duel", "premier"],
     },
     # ── карты «Плана Хот-Спот»: симметричные базы на севере и юге, точки в центре
     "pump": {
@@ -1800,7 +1967,7 @@ MAPS = {
         "gen": {"points": [{"id": "A", "name": "Башня", "pos": (0.0, 0.0), "r": 11.0}],
                 "team_spawns": {"A": (0, 64), "B": (0, -64)}, "noise_scale": 0.02, "noise_amp": 1.2},
         "breakables": {"crate": 10, "barrel": 10, "tv": 2}, "pickups": 12,
-        "modes": ["hotspot"], "points": 1,
+        "modes": ["hotspot", "casual5"], "points": 1,
     },
     "crossing": {
         "name": "Переправа", "icon": "🌉",
@@ -1815,7 +1982,7 @@ MAPS = {
                 "team_spawns": {"A": (0, 74), "B": (0, -74)}, "river_width": 22.0, "river_depth": 7.0,
                 "water": "#3b7a9a", "trees": 40, "noise_scale": 0.025, "noise_amp": 2.0},
         "breakables": {"crate": 12, "barrel": 8, "tv": 3}, "pickups": 14,
-        "modes": ["hotspot"], "points": 2,
+        "modes": ["hotspot", "casual5"], "points": 2,
     },
     "heatline": {
         "name": "Теплотрасса", "icon": "🏭",
@@ -1830,20 +1997,29 @@ MAPS = {
                            {"id": "C", "name": "Ворота трубы", "pos": (46.0, -4.0), "r": 9.0}],
                 "team_spawns": {"A": (0, 82), "B": (0, -82)}, "noise_scale": 0.02, "noise_amp": 1.5},
         "breakables": {"crate": 14, "barrel": 8, "tv": 6}, "pickups": 16,
-        "modes": ["hotspot"], "points": 3,
+        "modes": ["hotspot", "casual5"], "points": 3,
     },
 }
 
 
+def mode_base(mode_id):
+    """Базовый режим: у тренировочных копий («p_comp») — исходный («comp»)."""
+    return MODES.get(mode_id, {}).get("base", mode_id)
+
+
 def maps_for_mode(mode_id):
-    return [m for m in MAP_ORDER if mode_id in MAPS[m]["modes"]]
+    md = MODES.get(mode_id, {})
+    if md.get("practice"):
+        return list(MAP_ORDER)          # тренировка: все карты в любом режиме
+    base = mode_base(mode_id)
+    return [m for m in MAP_ORDER if base in MAPS[m]["modes"]]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  РЕЖИМЫ И СЛОЖНОСТИ
 # ═══════════════════════════════════════════════════════════════════════════
 
-MODE_ORDER = ["br", "carpet", "hotspot", "comp", "wingman", "duel", "premier", "waves"]
+MODE_ORDER = ["br", "carpet", "hotspot", "casual5", "comp", "wingman", "duel", "premier", "waves"]
 
 MODES = {
     # ── ОБЫЧНЫЙ: на интерес, полный хаос
@@ -1867,6 +2043,14 @@ MODES = {
         "respawn": 5.0, "time_limit": 180.0,
         "desc": "5×5, удержание точек на особых картах (1, 2 или 3 точки). Побеждает команда, "
                 "дольше всех державшая точки. Возрождение на базе через 5 секунд.",
+        "reward_base": 45, "win_bonus": 60,
+    },
+    "casual5": {
+        "name": "Обычный 5×5", "short": "5×5", "icon": "🤝", "cat": "casual",
+        "players": 10, "teams": 2, "zone": "round", "rounds": 3, "halftime": False, "round_time": 75.0,
+        "chaos": True,
+        "desc": "Командный бой 5×5 попроще: до 3 побед, без смены сторон и без звания. "
+                "Хаос-мод включён: перьепады, аптечный дождь, метеориты.",
         "reward_base": 45, "win_bonus": 60,
     },
     # ── СОРЕВНОВАТЕЛЬНЫЙ: на звания и рейтинг, только с Hyper Bird
@@ -1903,20 +2087,31 @@ MODES = {
         "name": "Нашествие", "short": "Нашествие", "icon": "🌊", "cat": "practice",
         "players": 1, "teams": 0, "zone": None,
         "desc": "Волны врагов всё злее, каждые 5 волн — босс. Держитесь сколько сможете.",
-        "reward_base": 25, "win_bonus": 0,
+        "reward_base": 25, "win_bonus": 0, "practice": True,
     },
 }
+
+# Тренировка: копия каждого режима — на любой карте, без званий и Эло
+PRACTICE_MODES = []
+for _m in ["br", "carpet", "hotspot", "casual5", "comp", "wingman", "duel", "premier"]:
+    _pm = dict(MODES[_m])
+    _pm.pop("ranked", None)
+    _pm.update({"cat": "practice", "base": _m, "practice": True,
+                "desc": _pm["desc"] + " Тренировка: любая карта, без влияния на звание."})
+    MODES["p_" + _m] = _pm
+    PRACTICE_MODES.append("p_" + _m)
+del _m, _pm
 
 MODE_CATEGORIES = [
     {"id": "casual", "name": "ОБЫЧНЫЙ", "icon": "🎉",
      "desc": "Игра на интерес и чтобы расслабиться: события хаоса, перьепады, метеориты. Без рейтинга.",
-     "modes": ["br", "carpet", "hotspot"]},
+     "modes": ["br", "carpet", "hotspot", "casual5"]},
     {"id": "competitive", "name": "СОРЕВНОВАТЕЛЬНЫЙ", "icon": "🏆",
      "desc": "Серьёзная игра на звания и Эло. Только для владельцев статуса Hyper Bird.",
      "modes": ["comp", "wingman", "duel", "premier"], "hyper": True},
     {"id": "practice", "name": "ТРЕНИРОВКА", "icon": "🎯",
-     "desc": "Волны ботов — отработать птицу без риска для звания.",
-     "modes": ["waves"]},
+     "desc": "Все режимы на всех картах и волны ботов — отработать птицу без риска для звания.",
+     "modes": ["waves"] + PRACTICE_MODES},
 ]
 CATEGORY_BY_ID = {c["id"]: c for c in MODE_CATEGORIES}
 
@@ -2381,22 +2576,54 @@ STARTING_FEATHERS = 300
 STARTING_SP = 0
 STARTING_ITEMS = {"feather_silver": 0}
 
-NEWS = [
-    ("v3.9", "Новый экран «Играть»: Обычный, Соревновательный и Тренировка, выбор нескольких карт."),
-    ("v3.9", "Соревновательный, Напарники, Дуэль и Премьер — звания и Эло со статусом ⚡ Hyper Bird."),
-    ("v3.9", "План «Ковёр»: полёты запрещены. Пингвины и киви наконец-то в своей стихии."),
-    ("v3.9", "План «Хот-Спот»: удержание точек на новых картах Водокачка, Переправа и Теплотрасса."),
-    ("v3.9", "Окно больше не выпадает из полноэкранного режима, а интерфейс подстраивается под размер."),
-    ("v3.9", "Тонкие настройки графики, установщик и заметно больше FPS."),
-    ("v3.8", "Маги прилетели! Какаду и Сыч осваивают звуковую и лунную магию."),
-    ("v3.8", "Жар-Птица перешла в класс Магов и получила скин «Холод 🥶»."),
-    ("v3.8", "Эволюция через 🧬 Мутаген больше не сбрасывает звёзды и уровни."),
-    ("v3.8", "Наземные птицы после эволюции летают — и в ангаре, и в бою."),
-    ("v3.8", "Новая арена «Миражск» — только для командных боёв 5×5."),
-    ("v3.8", "Красная зона стала злее: 200 урона в секунду. Не зевайте."),
-    ("v3.7", "На проводах ЛЭП над Озером Туманов можно сидеть. Током не бьёт — проверено голубями."),
-    ("v3.7", "Общие пити-счётчики яиц: ★4 через 50, ★5 через 150, ★6 через 300 открытий."),
+# ── список изменений: раскрывающаяся панель «Новости» в меню ──────────────
+CHANGELOG = [
+    {"ver": "v3.10", "title": "Оптимизация, анимации и честный бой", "items": [
+        "Большая оптимизация: исправлены утечки звука и интерфейса, частицы рисуются одним пакетом — "
+        "бой и меню больше не проседают при атаках и полёте.",
+        "Настройка «Масштаб рендера 3D»: на слабых видеокартах ставьте 50–70% — интерфейс остаётся чётким.",
+        "Птицы с длинной шеей тянут её вперёд в полёте и при ударе, в покое держат изящную S-образную шею.",
+        "У каждой птицы свой стиль: Жар-Птица парит величаво со шлейфом огня, колибри зависает, "
+        "чайка планирует, пингвин ковыляет, дятел долбит.",
+        "Починены «сломанные» клювы с лишней пирамидой у многих птиц.",
+        "Каждая птица получила новый скин — от «Почтового» голубя до «Тени» Жар-Птицы.",
+        "Птиц можно купить в ангаре: за свободный опыт (1 000 × редкость) или за перья (1 000 × баллы контента: "
+        "скины, анимации, развитие). Яйца по-прежнему работают.",
+        "Новый под-режим «Обычный 5×5»: командный бой попроще и с хаос-модом.",
+        "В «Тренировке» теперь все режимы и все карты.",
+        "Соревновательный и Премьер идут только на «Миражске» и новой карте «Порт Сизый» — они выверены под рейтинг.",
+        "Каньон для Каркуш: оазис больше не висит в воздухе — он лежит на дне каньона.",
+        "Способности больше не проносят сквозь стены и не застревают в текстурах.",
+        "Боевая музыка: новые жанры, и два последних трека не повторяются в следующем бою.",
+        "Вылупление: чем реже птица, тем мощнее вспышка, частицы и музыкальная тема.",
+        "Новый логотип собственным шрифтом, раскрывающиеся новости, Мутаген подешевел до 1 000 перьев.",
+        "Убран фейковый поиск матча: «В БОЙ» сразу начинает бой.",
+    ]},
+    {"ver": "v3.9", "title": "Новый экран «Играть», звания и Премьер", "items": [
+        "Новый экран «Играть»: Обычный, Соревновательный и Тренировка, выбор нескольких карт.",
+        "Соревновательный, Напарники, Дуэль и Премьер — звания и Эло со статусом Hyper Bird.",
+        "План «Ковёр»: полёты запрещены. Пингвины и киви наконец-то в своей стихии.",
+        "План «Хот-Спот»: удержание точек на новых картах Водокачка, Переправа и Теплотрасса.",
+        "Окно больше не выпадает из полноэкранного режима, а интерфейс подстраивается под размер.",
+        "Тонкие настройки графики, установщик и заметно больше FPS.",
+        "Живая ферма на фоне магазина.",
+    ]},
+    {"ver": "v3.8", "title": "Маги и эволюция", "items": [
+        "Маги прилетели! Какаду и Сыч осваивают звуковую и лунную магию.",
+        "Жар-Птица перешла в класс Магов и получила скин «Холод».",
+        "Эволюция через Мутаген больше не сбрасывает звёзды и уровни.",
+        "Наземные птицы после эволюции летают — и в ангаре, и в бою.",
+        "Новая арена «Миражск» — только для командных боёв 5×5.",
+        "Красная зона стала злее: 200 урона в секунду. Не зевайте.",
+    ]},
+    {"ver": "v3.7", "title": "Провода и гарант", "items": [
+        "На проводах ЛЭП над Озером Туманов можно сидеть. Током не бьёт — проверено голубями.",
+        "Общие пити-счётчики яиц: ★4 через 50, ★5 через 150, ★6 через 300 открытий.",
+    ]},
 ]
+
+# плоский список (версия, текст) — для краткой ленты в меню
+NEWS = [(c["ver"], t) for c in CHANGELOG for t in c["items"]]
 
 LOADING_TIPS = [
     "Птица без горизонтальной скорости сваливается. Не зависайте — машите!",
@@ -2420,11 +2647,35 @@ LOADING_TIPS = [
     "Боты не нападают вдвоём на одного. Обычно.",
 ]
 
-# Секретный жест на логотипе: 3 коротких + 3 длинных клика
-ADMIN_GESTURE = ["s", "s", "s", "l", "l", "l"]
-ADMIN_SHORT_MAX = 0.28       # секунд удержания — короткий
-ADMIN_LONG_MIN = 0.55        # секунд удержания — длинный
-ADMIN_GESTURE_TIMEOUT = 4.0  # весь жест должен уложиться
+# Админ-панель: секретный пункт в настройках + пароль.
+#  Сам пароль в коде не хранится — только соль и PBKDF2-HMAC-SHA256 от него.
+ADMIN_KDF = {
+    "salt": "57bb57d264114c2d1d71c85229173240",
+    "iter": 120000,
+    "hash": "c6d09d753d466c1d2ca830477266cd32b0703cd9406b8a513132945f4e4109e1",
+}
+ADMIN_MAX_TRIES = 3          # ошибок подряд до блокировки
+ADMIN_LOCKOUT = 30.0         # секунд блокировки
+ADMIN_SECRET_CLICKS = 5      # кликов по номеру сборки в настройках, чтобы появился пункт
+
+# если пароль набран в русской раскладке — переводим в латиницу по клавишам
+_RU_KEYS = "йцукенгшщзхъфывапролджэячсмитьбю.ЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ,ё"
+_EN_KEYS = "qwertyuiop[]asdfghjkl;'zxcvbnm,./QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>?`"
+_RU2EN = {ord(r): e for r, e in zip(_RU_KEYS, _EN_KEYS)}
+
+
+def check_admin_password(text):
+    import hashlib
+    import hmac
+    raw = str(text or "")
+    cands = [raw, raw.translate(_RU2EN)]
+    salt = bytes.fromhex(ADMIN_KDF["salt"])
+    want = bytes.fromhex(ADMIN_KDF["hash"])
+    for c in dict.fromkeys(cands):
+        got = hashlib.pbkdf2_hmac("sha256", c.strip().encode("utf-8"), salt, ADMIN_KDF["iter"])
+        if hmac.compare_digest(got, want):
+            return True
+    return False
 
 QUALITY_ORDER = ["low", "medium", "high"]
 
@@ -2433,6 +2684,7 @@ QUALITY_ORDER = ["low", "medium", "high"]
 #   battle  — со следующего боя
 #   restart — после перезапуска игры
 GFX_LIMITS = {
+    "gfx_render_scale": (0.5, 1.0, "Масштаб рендера 3D", "%", "live"),
     "gfx_view_dist":  (120.0, 420.0, "Дальность прорисовки", "м", "live"),
     "gfx_particles":  (0.0, 1.0, "Частицы и эффекты", "%", "live"),
     "gfx_decor":      (0.3, 1.0, "Детализация мира", "%", "battle"),
@@ -2445,7 +2697,7 @@ GFX_LIMITS = {
     "gfx_dmg_numbers": (0, 1, "Цифры урона", "bool", "live"),
     "gfx_msaa":       (0, 8, "Сглаживание MSAA", "choice", "restart"),
 }
-GFX_ORDER = ["gfx_view_dist", "gfx_particles", "gfx_decor", "gfx_fog", "gfx_bird_lod", "gfx_plates",
+GFX_ORDER = ["gfx_render_scale", "gfx_view_dist", "gfx_particles", "gfx_decor", "gfx_fog", "gfx_bird_lod", "gfx_plates",
              "gfx_ambient", "gfx_bird_fx", "gfx_wind", "gfx_dmg_numbers", "gfx_msaa"]
 MSAA_OPTIONS = [(0, "Выкл"), (2, "2x"), (4, "4x"), (8, "8x")]
 FPS_LIMIT_OPTIONS = [(0, "Нет"), (30, "30"), (60, "60"), (120, "120"), (144, "144"), (240, "240")]
@@ -2453,15 +2705,15 @@ WINDOW_MODE_OPTIONS = [("windowed", "Оконный"), ("borderless", "Без р
 
 QUALITY_PRESETS = {
     "low":    {"name": "Низкие", "gfx": {
-        "gfx_view_dist": 180.0, "gfx_particles": 0.35, "gfx_decor": 0.5, "gfx_fog": 1.3, "gfx_bird_lod": 40.0,
+        "gfx_render_scale": 0.7, "gfx_view_dist": 160.0, "gfx_particles": 0.35, "gfx_decor": 0.5, "gfx_fog": 1.3, "gfx_bird_lod": 40.0,
         "gfx_plates": 50.0, "gfx_ambient": False, "gfx_bird_fx": False, "gfx_wind": True,
         "gfx_dmg_numbers": True, "gfx_msaa": 0}},
     "medium": {"name": "Средние", "gfx": {
-        "gfx_view_dist": 260.0, "gfx_particles": 0.7, "gfx_decor": 0.8, "gfx_fog": 1.0, "gfx_bird_lod": 70.0,
+        "gfx_render_scale": 1.0, "gfx_view_dist": 260.0, "gfx_particles": 0.7, "gfx_decor": 0.8, "gfx_fog": 1.0, "gfx_bird_lod": 70.0,
         "gfx_plates": 75.0, "gfx_ambient": True, "gfx_bird_fx": True, "gfx_wind": True,
         "gfx_dmg_numbers": True, "gfx_msaa": 0}},
     "high":   {"name": "Высокие", "gfx": {
-        "gfx_view_dist": 380.0, "gfx_particles": 1.0, "gfx_decor": 1.0, "gfx_fog": 0.85, "gfx_bird_lod": 120.0,
+        "gfx_render_scale": 1.0, "gfx_view_dist": 380.0, "gfx_particles": 1.0, "gfx_decor": 1.0, "gfx_fog": 0.85, "gfx_bird_lod": 120.0,
         "gfx_plates": 100.0, "gfx_ambient": True, "gfx_bird_fx": True, "gfx_wind": True,
         "gfx_dmg_numbers": True, "gfx_msaa": 4}},
 }
@@ -2477,6 +2729,7 @@ def graphics(settings):
             if k in settings and settings[k] is not None:
                 base[k] = settings[k]
     return {
+        "render_scale": float(base.get("gfx_render_scale", 1.0)),
         "particles": float(base["gfx_particles"]),
         "decor": float(base["gfx_decor"]),
         "view_dist": float(base["gfx_view_dist"]),

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — world.py
+BIRD GAME 3 v3.10 — world.py
 Карты: рельеф (карта высот), декор, коллизии (AABB/цилиндры + провода со
 spatial hash), ломающиеся объекты, пикапы, небо, вода, атмосферные частицы,
 точки появления (в т.ч. базы команд), точки «Хот-Спота», картинка миникарты.
@@ -233,7 +233,10 @@ class World:
         self._build_sky()
         self._apply_light()
         self._progress(0.85, "Ящики и пикапы")
-        for pt in self.m["gen"].get("points", []):
+        pts_def = list(self.m["gen"].get("points", []))
+        if not pts_def and self.mode == "hotspot":
+            pts_def = self._fallback_points()
+        for pt in pts_def:
             x, z = pt["pos"]
             self.points.append({"id": pt["id"], "name": pt["name"], "x": float(x), "z": float(z),
                                 "r": float(pt["r"]),
@@ -241,6 +244,22 @@ class World:
         self._place_breakables()
         self._place_pickups()
         self._progress(1.0, "Готово")
+
+    def _fallback_points(self):
+        """Тренировка «Хот-Спот» на обычной карте: одна точка у центра, на открытом месте."""
+        best = None
+        for d in (0.0, 6.0, 12.0, 18.0, 26.0, 34.0):
+            for k in range(8 if d > 0 else 1):
+                a = k / 8 * math.tau
+                x, z = math.cos(a) * d, math.sin(a) * d
+                if self.is_open(x, z, 7.0):
+                    best = (x, z)
+                    break
+            if best is not None:
+                break
+        if best is None:
+            best = self.random_open(self.R * 0.35, r=6.0)
+        return [{"id": "A", "name": "Центр", "pos": best, "r": 9.0}]
 
     # ── коллайдеры ────────────────────────────────────────────────────────
     def add_col(self, c):
@@ -363,6 +382,33 @@ class World:
             if self.point_blocked(p.x, p.y, p.z):
                 return (i - 1) / n
         return None
+
+    def sphere_free(self, x, y, z, r):
+        """Сфера (центр x, y+r, z) ни во что не упирается."""
+        cy = y + r
+        if self.point_blocked(x, cy, z):
+            return False
+        for idx in self._near(x, z, r + 0.5, self.grid):
+            if self._push(self.colliders[idx], x, cy, z, r * 0.9) is not None:
+                return False
+        return True
+
+    def free_spot(self, x, y, z, r):
+        """Ближайшая свободная точка (ноги) рядом с (x, y, z): кольца вокруг и
+        крыша над препятствием. Если ничего — поднимаем на верх коллайдера."""
+        if self.sphere_free(x, y, z, r):
+            return x, y, z
+        for rad in (0.6, 1.2, 1.9, 2.7, 3.6, 4.8, 6.2):
+            n = 8 if rad < 2 else 12
+            for i in range(n):
+                a = i / n * math.tau
+                px, pz = x + math.cos(a) * rad, z + math.sin(a) * rad
+                py = max(y, self.floor_y(px, pz))
+                if self.sphere_free(px, py, pz, r):
+                    return px, py, pz
+        top = self.surface_y(x, z, below=1e9)
+        x, y2, z = self.clamp_bounds(x, top + 0.05, z)
+        return x, y2, z
 
     # ── столкновение сферы ────────────────────────────────────────────────
     def collide(self, x, y, z, r, include_breakables=True):
@@ -511,7 +557,7 @@ class World:
             a = self.rng.uniform(0, math.tau)
             d = math.sqrt(self.rng.uniform((rmin / rmax) ** 2, 1.0)) * rmax
             x, z = math.cos(a) * d, math.sin(a) * d
-            if self.is_open(x, z, r):
+            if self.is_open(x, z, r) and not self.in_water(x, z):
                 return x, z
         a = self.rng.uniform(0, math.tau)
         return math.cos(a) * rmin, math.sin(a) * rmin
@@ -1036,19 +1082,45 @@ class World:
             kk = np.clip(kk * 2.2, 0, 1)
             inside = np.sqrt(X ** 2 + Z ** 2) < self.R * 0.95
             self.H = np.where(inside, self.H - kk * g["slot_depth"], self.H)
-        # оазисы
+        # оазисы: только на ровном месте, не над щелевым каньоном (v3.10 — раньше вода висела над ним)
         for i in range(g["oases"]):
-            ang = i / g["oases"] * math.tau + rng.uniform(-0.4, 0.4)
-            d = self.R * rng.uniform(0.35, 0.6)
-            ox, oz = math.cos(ang) * d, math.sin(ang) * d
             r = rng.uniform(9, 13)
-            self._carve_disc(ox, oz, r + 5, 2.5, 0.5)
-            self.water.append((ox, oz, r, -1.0))
+            rc = (r + 1.5) / 0.65          # радиус чаши: вся вода лежит на полной глубине
+            best, best_lo = None, -1e9
+            for t in range(48):
+                ang = i / g["oases"] * math.tau + rng.uniform(-0.6, 0.6)
+                d = self.R * rng.uniform(0.3, 0.62)
+                ox, oz = math.cos(ang) * d, math.sin(ang) * d
+                if any(math.hypot(ox - wx, oz - wz) < rc + wr + 8 for wx, wz, wr, _ in self.water):
+                    continue
+                near = (X - ox) ** 2 + (Z - oz) ** 2 < (rc + 5) ** 2
+                lo = float(self.H[near].min()) if near.any() else 0.0
+                if lo > best_lo:
+                    best, best_lo = (ox, oz), lo
+                if lo > -4.0:
+                    break
+            ox, oz = best
+            if best_lo <= -4.0:
+                # всё же задели каньон — засыпаем его под оазисом
+                self._flatten_disc(ox, oz, rc + 4, 0.0)
+            # уровень воды — ниже самой низкой точки берега: вода не выплёскивается и не висит
+            rim_lo = min(self.ground_y(ox + math.cos(a2) * rc, oz + math.sin(a2) * rc)
+                         for a2 in np.linspace(0, math.tau, 24, endpoint=False))
+            wy = rim_lo - 0.7
+            self._carve_disc(ox, oz, rc, 2.3 - rim_lo, 0.35)
+            rw = r
+            for k in range(16):
+                a2 = k / 16 * math.tau
+                dd = r * 0.6
+                while dd < rc and self.ground_y(ox + math.cos(a2) * dd, oz + math.sin(a2) * dd) < wy:
+                    dd += 0.5
+                rw = max(rw, dd)
+            self.water.append((ox, oz, rw + 0.6, wy))
             for j in range(7):
                 a2 = rng.uniform(0, math.tau)
-                px, pz = ox + math.cos(a2) * (r + 2.5), oz + math.sin(a2) * (r + 2.5)
+                px, pz = ox + math.cos(a2) * (rw + 2.5), oz + math.sin(a2) * (rw + 2.5)
                 self.add_cols(M.deco_palm(mb, px, self.ground_y(px, pz), pz, rng.uniform(7, 11), rng))
-            self.free_spots.append((ox + r + 5, oz))
+            self.free_spots.append((ox + rw + 5, oz))
         self._flatten_disc(0, 0, 18, 0.0)
         # месы
         placed = []
@@ -1527,6 +1599,251 @@ class World:
             x0, z0, x1, z1 = rect_of(zid)
             for xx in (x0 + 2, x1 - 2):
                 self.add_cols(M.deco_palm(mb, xx, 0, (z0 + z1) / 2, 8, rng))
+
+    # ── Порт Сизый (соревновательная) ─────────────────────────────────────
+    def _gen_harbor(self):
+        g = self.m["gen"]
+        rng = self.rng
+        mb, gl = self.mb, self.glow
+        pal = self.m["palette"]
+        self.zones = [dict(z) for z in g["zones"]]
+        Z = {zn["id"]: zn for zn in g["zones"]}
+        SX = g["sea_x"]
+
+        def rect_of(zid, pad=0.0):
+            zn = Z[zid]
+            cx, cz = zn["center"]
+            w, d = zn["size"]
+            return (cx - w / 2 - pad, cz - d / 2 - pad, cx + w / 2 + pad, cz + d / 2 + pad)
+
+        def box(x0, y0, z0, x1, y1, z1, color, col=True, glow=False):
+            (gl if glow else mb).add("box", ((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
+                                     (x1 - x0, y1 - y0, z1 - z0), color=color)
+            if col:
+                self.add_col(("box", x0, y0, z0, x1, y1, z1))
+
+        def shed(x0, z0, x1, z1, h, color, stripes=True):
+            box(x0, 0, z0, x1, h, z1, color)
+            box(x0 - 0.2, h, z0 - 0.2, x1 + 0.2, h + 0.5, z1 + 0.2, D.shade(color, -0.18))
+            self.roofs.append((x0 + 0.5, z0 + 0.5, x1 - 0.5, z1 - 0.5, h + 0.5))
+            if stripes:
+                for k in range(int((x1 - x0) // 1.6)):
+                    xx = x0 + 0.8 + k * 1.6
+                    for zz in (z0 - 0.05, z1 + 0.05):
+                        mb.add("box", (xx, h / 2, zz), (0.12, h - 0.4, 0.08), color=D.shade(color, -0.22))
+
+        def container(x, z, along, length, stack, color=None):
+            for k in range(stack):
+                c = color or rng.choice(pal)
+                self.add_cols(M.deco_container(mb, x, k * 2.6, z, c, along, length))
+            sx, sz = (length, 2.5) if along == "x" else (2.5, length)
+            top = stack * 2.6
+            self.roofs.append((x - sx / 2 + 0.2, z - sz / 2 + 0.2, x + sx / 2 - 0.2, z + sz / 2 - 0.2, top))
+
+        # ── море на востоке: рельеф уходит под воду, у причала — бетонная стенка
+        X, Zg = self._grid_xz()
+        k = np.clip((X - (SX - 1.0)) / 3.0, 0, 1)
+        self.H = self.H * (1 - k) - 5.5 * k
+        wy = -1.3
+        for zz in np.arange(-self.E, self.E + 1, 12.0):
+            self.water.append((SX + 31.0, float(zz), 32.5, wy))
+        self.custom_water = True
+        wb = M.MeshBuilder()
+        wb.add("box", ((SX + self.E) / 2, wy, 0), (self.E - SX + 2, 0.05, 2 * self.E), color=g["water"])
+        self.extra_entities.append(M.E(wb.build(), parent=self.root, emissive=0.3, alpha=0.82))
+        mb.add("box", (SX - 0.3, -2.5, 0), (0.8, 6.0, 2 * self.R), color="#78716c")
+        for zz in np.arange(-self.R * 0.8, self.R * 0.8, 3.0):
+            mb.add("box", (SX - 0.3, 0.32, zz), (1.0, 0.18, 2.6), color="#a8a29e")
+        # ── разметка: асфальт, жёлтые линии маршрутов
+        for zid in ("north", "south", "yard"):
+            x0, z0, x1, z1 = rect_of(zid)
+            mb.add("box", ((x0 + x1) / 2, 0.03, (z0 + z1) / 2), (x1 - x0, 0.06, z1 - z0), color="#3f3f46")
+        for xx in (-8.6, 8.6):
+            mb.add("box", (xx, 0.07, 0), (0.25, 0.04, 100), color="#facc15")
+        mb.add("box", (37.0, 0.07, 0), (0.25, 0.04, 100), color="#facc15")
+        mb.add("box", (-26.5, 0.07, 0), (0.25, 0.04, 70), color="#e5e7eb")
+
+        # ── Склад №7 (запад): длинный ангар с воротами с севера и юга и боковой дверью во двор
+        x0, z0, x1, z1 = rect_of("store")
+        h, t = 10.0, 0.8
+        wall = "#64748b"
+        dg = (-44.0, -36.0)
+        for zz in (z0, z1 - t):
+            box(x0, 0, zz, dg[0], h, zz + t, wall)
+            box(dg[1], 0, zz, x1, h, zz + t, wall)
+            box(dg[0], 6.0, zz, dg[1], h, zz + t, wall)
+            gl.add("box", (sum(dg) / 2, 6.6, zz + (t + 0.06 if zz > 0 else -0.06)), (4.0, 0.9, 0.08),
+                   color="#f59e0b")
+        box(x0, 0, z0, x0 + t, h, z1, wall)
+        box(x1 - t, 0, z0, x1, h, -3.0, wall)
+        box(x1 - t, 0, 3.0, x1, h, z1, wall)
+        box(x1 - t, 5.0, -3.0, x1, h, 3.0, wall)
+        box(x0 - 0.3, h, z0 - 0.3, x1 + 0.3, h + 0.6, z1 + 0.3, "#475569")
+        self.roofs.append((x0 + 0.5, z0 + 0.5, x1 - 0.5, z1 - 0.5, h + 0.6))
+        for zz in np.arange(z0 + 3, z1 - 2, 5.0):
+            mb.add("box", ((x0 + x1) / 2, h + 1.0, zz), (x1 - x0 - 1, 0.8, 0.6), (35, 0, 0), color="#94a3b8")
+            gl.add("box", ((x0 + x1) / 2, h - 0.25, zz), (x1 - x0 - 6, 0.12, 0.35), color="#fef3c7")
+        for xx in (-47.0, -33.5):
+            for (za, zb) in ((-15.0, -3.5), (3.5, 15.0)):
+                box(xx - 0.7, 0, za, xx + 0.7, 5.0, zb, "#7c2d12")
+                for yy in (1.2, 2.6, 4.0):
+                    mb.add("box", (xx, yy, (za + zb) / 2), (1.5, 0.12, zb - za + 0.1), color="#a16207")
+                    for q in range(3):
+                        mb.add("box", (xx, yy + 0.45, za + 1.6 + q * (zb - za - 3.2) / 2), (1.1, 0.8, 1.1),
+                               color=rng.choice(["#d97706", "#78716c", "#1d4ed8", "#15803d"]))
+                self.roofs.append((xx - 0.6, za + 0.3, xx + 0.6, zb - 0.3, 5.0))
+        # погрузчик посередине
+        mb.add("box", (-40.0, 0.9, 0.0), (1.8, 1.2, 3.0), color="#facc15")
+        mb.add("box", (-40.0, 2.0, -0.6), (1.6, 0.1, 1.6), color="#1f2937")
+        for xx in (-40.6, -39.4):
+            mb.add("box", (xx, 1.6, 1.7), (0.15, 3.0, 0.15), color="#1f2937")
+        self.add_col(("box", -41.0, 0, -1.6, -39.0, 2.1, 1.9))
+        self.free_spots += [(-40.0, -10.0), (-40.0, 10.0), (-40.0, 17.0), (-40.0, -17.0)]
+        gl.add("box", (sum(dg) / 2, 8.4, z1 + 0.1), (2.2, 2.2, 0.1), color="#fde68a")
+
+        # ── перегородки между маршрутами: склады-навесы с проходами
+        shed(-27.0, 6.0, -18.0, 24.0, 7.0, "#0f766e")
+        shed(-27.0, -24.0, -18.0, -6.0, 7.0, "#1d4ed8")
+        shed(19.0, 7.0, 30.0, 24.0, 8.0, "#9a3412")
+        shed(19.0, -24.0, 30.0, -7.0, 8.0, "#4d7c0f")
+
+        # ── Контейнерный двор (центр): блоки по краям, укрытия посередине, козловой кран
+        for cx_ in (-13.75, -11.25, 11.25, 13.75):
+            for (za, zb) in ((-21.0, -8.0), (-3.0, 7.0), (12.0, 22.0)):
+                outer = abs(cx_) > 12
+                st = rng.choice((1, 2, 2, 3)) if outer else rng.choice((1, 1, 2))
+                container(cx_, (za + zb) / 2, "z", zb - za, st)
+        container(0.0, -12.0, "x", 6.0, 1, "#b91c1c")
+        container(-4.5, 4.0, "z", 6.0, 1, "#1d4ed8")
+        container(4.5, -2.0, "z", 6.0, 2, "#15803d")
+        container(-2.0, 17.0, "x", 6.0, 1, "#c2410c")
+        for sx_ in (-1, 1):
+            for zz in (12.0, 16.0):
+                mb.add("box", (sx_ * 7.2, 5.0, zz), (0.6, 10.0, 0.6), color="#f59e0b")
+                self.add_col(("box", sx_ * 7.2 - 0.3, 0, zz - 0.3, sx_ * 7.2 + 0.3, 10.0, zz + 0.3))
+        box(-7.8, 10.0, 11.4, 7.8, 11.0, 16.6, "#f59e0b")
+        self.roofs.append((-7.4, 11.8, 7.4, 16.2, 11.0))
+        mb.add("box", (1.5, 9.0, 14.0), (2.4, 1.6, 2.4), color="#334155")
+        self.free_spots += [(0.0, 0.0), (0.0, -18.0), (0.0, 8.0)]
+
+        # ── Контора порта (северо-запад): двухэтажная, окна светятся
+        x0, z0, x1, z1 = rect_of("office")
+        box(x0, 0, z0, x1, 8.0, z1, "#e7e5e4")
+        box(x0 - 0.3, 8.0, z0 - 0.3, x1 + 0.3, 8.6, z1 + 0.3, "#78716c")
+        self.roofs.append((x0 + 0.5, z0 + 0.5, x1 - 0.5, z1 - 0.5, 8.6))
+        for yy in (2.2, 5.6):
+            for k in range(4):
+                xx = x0 + 1.8 + k * (x1 - x0 - 3.6) / 3
+                for zz in (z0 - 0.06, z1 + 0.06):
+                    gl.add("box", (xx, yy, zz), (1.4, 1.2, 0.06),
+                           color="#fde68a" if rng.random() < 0.6 else "#334155")
+        mb.add("cyl", (x1 - 1.0, 8.6, z1 - 1.0), (0.12, 5.0, 0.12), color="#d4d4d8")
+        gl.add("box", (x1 - 0.1, 12.8, z1 - 1.0), (1.8, 1.0, 0.06), color="#38bdf8")
+
+        # ── Рыбный ряд (юго-восток): прилавки под навесами, бочки
+        x0, z0, x1, z1 = rect_of("fish")
+        cloth = ["#b91c1c", "#1d4ed8", "#0f766e", "#a16207"]
+        for i, xx in enumerate(np.arange(x0 + 2.5, x1 - 1, 4.5)):
+            for zz, sgn in ((z0 + 2.0, 1), (z1 - 2.0, -1)):
+                mb.add("box", (xx, 0.55, zz), (3.4, 1.1, 1.8), color="#7a5230")
+                mb.add("box", (xx, 1.15, zz), (3.0, 0.1, 1.5), color="#e0f2fe")
+                for q in range(3):
+                    mb.add("box", (xx - 1.0 + q, 1.3, zz), (0.8, 0.2, 0.35), (0, rng.uniform(-30, 30), 0),
+                           color=rng.choice(["#94a3b8", "#cbd5e1", "#fb7185"]))
+                M.deco_awning(mb, xx, 3.0, zz - sgn * 0.3, 3.8, 2.6, cloth[i % len(cloth)], 0.0 if sgn > 0 else 180.0)
+                self.add_col(("box", xx - 1.7, 0, zz - 0.9, xx + 1.7, 1.2, zz + 0.9))
+        self.free_spots.append(((x0 + x1) / 2, (z0 + z1) / 2))
+
+        # ── Причал (восток): кнехты, два портовых крана, пирс, сухогруз
+        for zz in np.arange(-44, 46, 7.0):
+            mb.add("cyl8", (SX - 1.6, 0, zz), (0.7, 0.9, 0.7), color="#1f2937")
+            self.add_col(("cyl", SX - 1.6, zz, 0.4, 0, 0.9))
+        for cz in (20.0, -16.0):
+            for lx in (44.0, 55.0):
+                for dz in (-4.0, 4.0):
+                    mb.add("box", (lx, 9.0, cz + dz), (0.9, 18.0, 0.9), color="#ea580c")
+                    self.add_col(("box", lx - 0.45, 0, cz + dz - 0.45, lx + 0.45, 18.0, cz + dz + 0.45))
+                mb.add("box", (lx, 3.0, cz), (0.6, 0.6, 8.0), color="#c2410c")
+            box(40.0, 18.0, cz - 2.2, 84.0, 19.6, cz + 2.2, "#f97316")
+            self.roofs.append((40.4, cz - 1.8, 83.6, cz + 1.8, 19.6))
+            box(42.0, 19.6, cz - 2.6, 49.0, 23.0, cz + 2.6, "#e5e7eb")
+            self.roofs.append((42.4, cz - 2.2, 48.6, cz + 2.2, 23.0))
+            gl.add("box", (62.0, 17.6, cz), (1.2, 0.3, 1.2), color="#fde68a")
+            mb.add_segment((66.0, 17.8, cz), (66.0, 6.0, cz), 0.06, "#111827")
+            mb.add("box", (66.0, 5.6, cz), (2.4, 0.8, 1.4), color="#1f2937")
+        # пирс в море
+        box(SX, -0.2, -36.0, 82.0, 0.6, -30.0, "#8b5e34")
+        for xx in np.arange(SX + 3, 82, 4.0):
+            for zz in (-35.6, -30.4):
+                mb.add("cyl8", (xx, -5.0, zz), (0.5, 5.4, 0.5), color="#5c3b1e")
+        self.roofs.append((SX + 0.4, -35.6, 81.6, -30.4, 0.6))
+        # сухогруз у стенки
+        hx0, hx1, hz0, hz1 = 62.0, 74.0, -6.0, 40.0
+        box(hx0, -3.0, hz0 + 2.0, hx1, 5.0, hz1, "#1e3a8a")
+        mb.add("box", ((hx0 + hx1) / 2, 1.0, hz0 + 1.0), (hx1 - hx0 - 3.0, 8.0, 2.0), color="#1e3a8a")
+        self.add_col(("box", hx0 + 1.5, -3.0, hz0, hx1 - 1.5, 5.0, hz0 + 2.0))
+        mb.add("box", ((hx0 + hx1) / 2, 5.05, (hz0 + hz1) / 2), (hx1 - hx0 - 0.6, 0.1, hz1 - hz0 - 2.5),
+               color="#7f1d1d")
+        self.roofs.append((hx0 + 0.5, hz0 + 2.5, hx1 - 0.5, hz1 - 0.5, 5.0))
+        box(hx0 + 1.0, 5.0, hz1 - 9.0, hx1 - 1.0, 13.0, hz1 - 1.0, "#f8fafc")
+        box(hx0 + 0.6, 13.0, hz1 - 9.4, hx1 - 0.6, 13.6, hz1 - 0.6, "#1f2937")
+        self.roofs.append((hx0 + 1.4, hz1 - 8.6, hx1 - 1.4, hz1 - 1.4, 13.6))
+        for k in range(5):
+            gl.add("box", (hx0 + 2.0 + k * 2.0, 11.0, hz1 - 9.06), (1.4, 1.0, 0.06), color="#fde68a")
+        mb.add("cyl8", ((hx0 + hx1) / 2, 13.6, hz1 - 4.0), (1.6, 4.0, 1.6), color="#b91c1c")
+        for (cz, st) in ((4.0, 2), (14.0, 1), (22.0, 2)):
+            container((hx0 + hx1) / 2 - 2.6, cz, "z", 8.0, st)
+            container((hx0 + hx1) / 2 + 0.0, cz, "z", 8.0, 1)
+        self.free_spots += [(68.0, 8.0), (48.0, 0.0), (48.0, -30.0), (40.0, 34.0)]
+        # маяк на молу
+        lx, lz = 66.0, -58.0
+        box(lx - 5.0, -2.0, lz - 5.0, lx + 5.0, 0.8, lz + 5.0, "#78716c")
+        self.roofs.append((lx - 4.6, lz - 4.6, lx + 4.6, lz + 4.6, 0.8))
+        for k in range(6):
+            mb.add("cyl8", (lx, 0.8 + k * 3.6, lz), (3.4 - k * 0.22, 3.6, 3.4 - k * 0.22),
+                   color="#f8fafc" if k % 2 == 0 else "#dc2626")
+        self.add_col(("cyl", lx, lz, 1.8, 0.8, 22.4))
+        gl.add("cyl8", (lx, 22.4, lz), (2.0, 2.0, 2.0), color="#fde047")
+        mb.add("cone8", (lx, 24.4, lz), (2.6, 2.4, 2.6), color="#1f2937")
+        self.roofs.append((lx - 1.2, lz - 1.2, lx + 1.2, lz + 1.2, 24.4))
+
+        # ── северо-восток и юго-запад: штабеля и таможня
+        for (cx_, cz_) in ((32.0, 44.0), (38.0, 44.0), (44.0, 40.0)):
+            container(cx_, cz_, "z", 8.0, rng.choice((1, 2)))
+        shed(-50.0, -54.0, -30.0, -42.0, 9.0, "#57534e")
+        shed(-50.0, 42.0, -34.0, 52.0, 6.0, "#7c2d12")
+        container(30.0, -50.0, "x", 10.0, 2)
+        container(-12.0, -40.0, "x", 8.0, 1)
+        container(12.0, 40.0, "x", 8.0, 1)
+
+        # ── ворота баз: низкая стена, ящики-укрытия, столбы в цветах команд
+        for zid, sgn, color in (("north", 1, "#3b82f6"), ("south", -1, "#ef4444")):
+            x0, z0, x1, z1 = rect_of(zid)
+            zz = z1 if sgn > 0 else z0
+            box(x0 - 8, 0, zz - 0.5, x1 + 8, 3.2, zz + 0.5, "#57534e")
+            for xx in (x0 - 8.0, x1 + 8.0):
+                mb.add("box", (xx, 3.0, zz), (1.4, 6.0, 1.4), color="#3f3f46")
+                gl.add("box", (xx, 6.2, zz), (1.5, 0.4, 1.5), color=color)
+            for kk in range(3):
+                bx = x0 + 6 + kk * (x1 - x0 - 12) / 2
+                bz = (z0 + z1) / 2 - sgn * 3
+                box(bx - 1.5, 0, bz - 0.7, bx + 1.5, 1.8, bz + 0.7, "#a16207")
+            self.free_spots += [((x0 + x1) / 2 + 8, (z0 + z1) / 2), ((x0 + x1) / 2 - 8, (z0 + z1) / 2)]
+
+        # ── фонари вдоль маршрутов
+        for (x, z, ad) in ((-26.0, 30.0, (1, 0)), (-26.0, -30.0, (1, 0)), (9.5, 30.0, (-1, 0)),
+                           (9.5, -30.0, (-1, 0)), (36.0, 30.0, (1, 0)), (36.0, -26.0, (1, 0)),
+                           (-9.5, 0.0, (1, 0)), (36.0, 2.0, (1, 0))):
+            self.add_cols(M.deco_lamp(mb, gl, x, 0, z, 6.5, "#fed7aa", ad))
+        # ── ограда по суше
+        rr = self.R * 0.97
+        n = 48
+        for i in range(n):
+            a0, a1 = i / n * math.tau, (i + 1) / n * math.tau
+            pa = np.array([math.cos(a0) * rr, 0.0, math.sin(a0) * rr])
+            pb = np.array([math.cos(a1) * rr, 0.0, math.sin(a1) * rr])
+            if pa[0] < SX - 2 and pb[0] < SX - 2:
+                M.deco_fence(mb, pa, pb, 3.2, "#71717a")
 
     # ═════════════════════════════════════════════════════════════════════
     #  КАРТЫ «ПЛАНА ХОТ-СПОТ»

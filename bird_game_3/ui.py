@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — ui.py
+BIRD GAME 3 v3.10 — ui.py
 Экраны: загрузка, главное меню (жест админки на логотипе), ангар (3D-подиум,
 орбита, карточки с превью, фильтры/сортировка/поиск, панели способностей,
 скинов и эволюции, прокачка), магазин на живой ферме (яйца в гнезде, пити,
@@ -430,6 +430,7 @@ class Stage:
             self.old.append([self.bird, 0.0])
         self.bird_key = key
         b = M.BirdModel(bird_id, skin, evolved, parent=self.root, particles=self.bird_fx)
+        b.fx_sink = self.fx
         b.scale = 1.15 * D.get_bird(bird_id).get("size", 1.0)
         self.target_scale = b.scale_x
         b.rotation_y = 0
@@ -648,6 +649,83 @@ class Modal:
         destroy(self.root)
 
 
+class PasswordModal(Entity):
+    """Окно пароля для служебного доступа. Ввод маскируется, после 3 ошибок — пауза."""
+
+    def __init__(self, game, on_ok):
+        super().__init__(parent=camera.ui, z=-0.9)
+        self.game, self.on_ok = game, on_ok
+        fullscreen_rect(self, "#000000", 0.65, z=0.02, collider=True)
+        p = M.Panel(self, (0, 0), (0.6, 0.33), alpha=0.97, border=UI["magenta"])
+        self.p = p
+        M.label("СЛУЖЕБНЫЙ ДОСТУП", p, (0, 0.13), 1.3, UI["magenta"], origin=(0, 0.5), bold=True)
+        M.label("Введите пароль администратора", p, (0, 0.075), 0.8, UI["text_dim"], origin=(0, 0.5))
+        self.field = M.Btn("", p, (0, 0.01), (0.46, 0.058), color="#0b1222", border=UI["magenta"], sound=None)
+        self.lbl = M.label("", p, (-0.215, 0.01), 1.0, UI["text"], origin=(-0.5, 0), z=-0.05)
+        self.err = M.label("", p, (0, -0.04), 0.72, UI["red"], origin=(0, 0))
+        M.Btn("ОТМЕНА", p, (-0.12, -0.115), (0.2, 0.055), on_click=self._no)
+        M.Btn("ВОЙТИ", p, (0.12, -0.115), (0.2, 0.055), on_click=self._yes, bold=True, accent=UI["magenta"])
+        self.value = ""
+        self.cursor_t = 0.0
+        self.shake = 0.0
+        self._render()
+
+    def _locked_left(self):
+        return max(0.0, self.game.admin_lock_until - time.time())
+
+    def _render(self):
+        cur = "|" if int(self.cursor_t * 2) % 2 == 0 else " "
+        M.set_text(self.lbl, "•" * len(self.value) + cur)
+        left = self._locked_left()
+        if left > 0:
+            M.set_text(self.err, f"Слишком много попыток. Подождите {int(left) + 1} с")
+
+    def update(self):
+        from ursina import time as utime
+        dt = utime.dt
+        self.cursor_t += dt
+        if self.shake > 0:
+            self.shake = max(0.0, self.shake - dt)
+            self.p.x = math.sin(self.shake * 70) * 0.012 * (self.shake / 0.35)
+        elif self.p.x != 0:
+            self.p.x = 0
+        self._render()
+
+    def text_input(self, key):
+        if self._locked_left() > 0 or len(self.value) >= 32 or not key or not key.isprintable():
+            return
+        self.value += key
+
+    def input(self, key):
+        if key in ("backspace", "backspace hold"):
+            self.value = self.value[:-1]
+
+    def _yes(self):
+        g = self.game
+        if self._locked_left() > 0:
+            self.shake = 0.35
+            return
+        if D.check_admin_password(self.value):
+            g.close_modal(self)
+            self.on_ok()
+            return
+        g.admin_tries += 1
+        self.value = ""
+        self.shake = 0.35
+        g.audio.play("error", 0.7)
+        if g.admin_tries >= D.ADMIN_MAX_TRIES:
+            g.admin_tries = 0
+            g.admin_lock_until = time.time() + D.ADMIN_LOCKOUT
+        else:
+            M.set_text(self.err, f"Неверный пароль · осталось попыток: {D.ADMIN_MAX_TRIES - g.admin_tries}")
+
+    def _no(self):
+        self.game.close_modal(self)
+
+    def destroy(self):
+        destroy(self)
+
+
 class SearchBox(Entity):
     def __init__(self, parent, pos, size, on_change, placeholder="Поиск…"):
         super().__init__(parent=parent, position=(pos[0], pos[1], -0.02))
@@ -701,61 +779,45 @@ class SearchBox(Entity):
 
 
 class Logo(Entity):
-    """Логотип с секретным жестом: 3 коротких + 3 длинных клика."""
+    """Логотип: собственный рубленый шрифт (PIL) + бегущий блик в шейдере."""
 
-    def __init__(self, parent, pos, scale=1.0, on_gesture=None):
+    def __init__(self, parent, pos, scale=1.0, height=0.135, center=False):
         super().__init__(parent=parent, position=(pos[0], pos[1], -0.02), scale=scale)
-        self.t1 = M.label("BIRD GAME", self, (-0.24, 0.0), 3.4, UI["text"], origin=(-0.5, 0), bold=True)
-        w = M.text_width(self.t1)
-        self.t2 = M.label("3", self, (-0.24 + w + 0.012, 0.004), 4.2, UI["cyan"], origin=(-0.5, 0), bold=True)
-        w2 = M.text_width(self.t2)
-        self.badge = M.Chip(D.VERSION_FULL, self, (-0.24 + w + w2 + 0.03, 0.03), UI["magenta"], "#ffffff", h=0.03, scale=0.75)
-        self.sub = M.label("ПЕРНАТЫЕ ВОЙНЫ МАГИСТРАЛЬСКА", self, (-0.24, -0.052), 0.82, UI["text_dim"], origin=(-0.5, 0))
-        self.hit = Entity(parent=self, model="quad", scale=(w + w2 + 0.1, 0.13), x=-0.24 + (w + w2) / 2 + 0.02,
-                          color=M.col("#000000", 0.0), collider="box", z=0.01)
-        self.on_gesture = on_gesture
-        self.seq = []
-        self.t_down = None
-        self.seq_t0 = 0.0
-        self.pulse = 0.0
-
-    def input(self, key):
-        if key == "left mouse down" and self.hit.hovered:
-            self.t_down = time.time()
-        elif key == "left mouse up" and self.t_down is not None:
-            dur = time.time() - self.t_down
-            self.t_down = None
-            now = time.time()
-            if not self.seq or now - self.seq_t0 > D.ADMIN_GESTURE_TIMEOUT:
-                self.seq = []
-                self.seq_t0 = now
-            if dur <= D.ADMIN_SHORT_MAX:
-                self.seq.append("s")
-            elif dur >= D.ADMIN_LONG_MIN:
-                self.seq.append("l")
-            else:
-                self.seq = []
-                return
-            self.pulse = 0.15
-            n = len(self.seq)
-            if self.seq != D.ADMIN_GESTURE[:n]:
-                self.seq = [] if self.seq[-1] != "s" else ["s"]
-                self.seq_t0 = now
-            elif n == len(D.ADMIN_GESTURE):
-                self.seq = []
-                if self.on_gesture:
-                    self.on_gesture()
+        tex, aspect, cap = M.title_logo_texture()
+        h = height
+        w = h * aspect
+        x0 = -w / 2 if center else -0.26
+        self.w, self.aspect = w, aspect
+        self.img = Entity(parent=self, model="quad", texture=tex, scale=(w, h), x=x0 + w / 2, y=0.012, z=-0.001)
+        self.shader_ok = False
+        sh = M.logo_shader()
+        if sh is not None:
+            try:
+                self.img.setShader(sh)
+                self.img.setShaderInput("shine", -3.0)
+                self.img.setShaderInput("aspect", float(aspect))
+                self.shader_ok = True
+            except Exception:
+                self.shader_ok = False
+        sub_y = 0.012 - h * 0.5 - 0.006
+        org = (0, 0) if center else (-0.5, 0)
+        self.sub = M.label("ПЕРНАТЫЕ ВОЙНЫ МАГИСТРАЛЬСКА", self, ((0.0 if center else x0 + 0.012), sub_y),
+                           0.82, UI["text_dim"], origin=org)
+        bx = x0 + w - 0.055 if not center else w / 2 - 0.05
+        self.badge = M.Chip(D.VERSION_FULL, self, (bx, sub_y if not center else sub_y - 0.035), UI["magenta"],
+                            "#ffffff", h=0.028, scale=0.72)
+        self.t0 = time.time() - 1.2
+        self._shine = None
 
     def update(self):
-        from ursina import time as utime
-        t = time.time()
-        self.t2.color = M.col(D.mix_hex(UI["cyan"], UI["magenta"], 0.5 + 0.5 * math.sin(t * 1.3)))
-        if self.pulse > 0:
-            self.pulse -= utime.dt
-            self.scale = 1.0 + self.pulse * 0.2
-        else:
-            self.scale = 1.0
-
+        if not self.shader_ok:
+            return
+        t = (time.time() - self.t0) % 4.8
+        run = 1.5
+        pos = -1.6 + (t / run) * (self.aspect + 3.2) if t < run else -9.0
+        if pos != self._shine:
+            self._shine = pos
+            self.img.setShaderInput("shine", pos)
 
 
 def preview_tex(game, bird_id, evolved=False):
@@ -833,7 +895,7 @@ class LoadingScreen:
         for i in range(14):
             M.ui_rect(self.root, (rng.uniform(-a / 2, a / 2), rng.uniform(-0.5, 0.5)),
                       (rng.uniform(0.002, 0.004), rng.uniform(0.002, 0.004)), UI["cyan"], 0.4, z=0.04)
-        Logo(self.root, (-0.27, 0.12), 1.0)
+        Logo(self.root, (0.0, 0.14), 1.0, center=True)
         M.label(self.title, self.root, (0, -0.06), 1.1, UI["cyan"], origin=(0, 0.5), bold=True)
         self.bar = M.Bar(self.root, (0, -0.12), (0.6, 0.016), UI["cyan"], radius=0.008, border=UI["border"],
                          value=self.value)
@@ -876,7 +938,7 @@ class MenuScreen:
         Entity(parent=self.root, model=M.gradient_mesh(a * 0.62, 1.0, (0.027, 0.035, 0.07, 0.92), (0.027, 0.035, 0.07, 0.0)),
                x=-a / 2 + a * 0.31, z=0.05)
         lx = -a / 2 + 0.33
-        self.logo = Logo(self.root, (lx - 0.06, 0.34), 1.0, on_gesture=game.open_admin)
+        self.logo = Logo(self.root, (lx - 0.04, 0.34), 1.0)
         M.Btn("ИГРАТЬ", self.root, (lx, 0.16), (0.5, 0.095), color="#0b3b4a", accent=UI["cyan"], bold=True,
               text_scale=1.7, on_click=lambda: game.goto("play"))
         ready = s.upgrade_ready(s.selected)
@@ -888,16 +950,8 @@ class MenuScreen:
               text_scale=1.05)
         M.Btn("ВЫХОД", self.root, (lx, -0.17), (0.5, 0.055), on_click=game.ask_quit, color="#1a0f18",
               accent=UI["red"], text_scale=0.95)
-        # новости
-        news = M.Panel(self.root, (lx, -0.345), (0.5, 0.2), alpha=0.82)
-        M.label("НОВОСТИ", news, (-0.235, 0.085), 0.8, UI["cyan"], bold=True)
-        for i, (ver, txt) in enumerate(D.NEWS[:3]):
-            y = 0.055 - i * 0.05
-            M.Chip(ver, news, (-0.235, y - 0.008), UI["violet"], "#0b1222", h=0.022, scale=0.55)
-            lines = wrap(txt, 46).split("\n")
-            if len(lines) > 2:
-                lines = [lines[0], lines[1].rstrip(".,;:") + "…"]
-            M.label("\n".join(lines), news, (-0.18, y), 0.58, UI["text_dim"])
+        # новости (раскрывающаяся панель)
+        self.news = NewsPanel(game, self.root, (lx, -0.345))
         # статистика
         stt = s.stats
         sp = M.Panel(self.root, (a / 2 - 0.3, 0.37), (0.54, 0.13), alpha=0.82)
@@ -956,10 +1010,144 @@ class MenuScreen:
             self._tick_hyper()
 
     def input(self, key):
-        pass
+        if key == "escape" and self.news.expanded:
+            self.news.collapse()
 
     def destroy(self):
         destroy(self.root)
+
+
+class NewsPanel(Entity):
+    """Новости: свёрнуто — 3 свежих пункта; развёрнуто — весь список изменений по версиям."""
+    W, H = 0.5, 0.2
+
+    def __init__(self, game, parent, pos):
+        super().__init__(parent=parent, position=(pos[0], pos[1], -0.02))
+        self.game = game
+        self.expanded = False
+        self.ver_i = 0
+        self.scroll = 0.0
+        self.max_scroll = 0.0
+        self.anim = 1.0
+        self.big = None
+        self.small = Entity(parent=self)
+        P = M.Panel(self.small, (0, 0), (self.W, self.H), alpha=0.82)
+        M.label("НОВОСТИ", P, (-0.235, 0.085), 0.8, UI["cyan"], bold=True)
+        M.Btn("Все обновления  >", P, (0.145, 0.078), (0.19, 0.03), text_scale=0.58, color=UI["panel_hi"],
+              accent=UI["cyan"], on_click=self.expand)
+        latest = D.CHANGELOG[0]
+        for i, txt in enumerate(latest["items"][:3]):
+            y = 0.048 - i * 0.05
+            M.Chip(latest["ver"], P, (-0.235, y - 0.008), UI["violet"], "#0b1222", h=0.022, scale=0.55)
+            lines = wrap(txt, 46).split("\n")
+            if len(lines) > 2:
+                lines = [lines[0], lines[1].rstrip(".,;:") + "…"]
+            M.label("\n".join(lines), P, (-0.18, y), 0.58, UI["text_dim"])
+
+    # ── развёрнутая панель ───────────────────────────────────────────────
+    def expand(self):
+        if self.expanded:
+            return
+        self.expanded = True
+        self.game.audio.play("whoosh", 0.4)
+        self._build_big()
+        self.anim = 0.0
+
+    def collapse(self):
+        if not self.expanded:
+            return
+        self.expanded = False
+        if self.big is not None:
+            destroy(self.big)
+            self.big = None
+
+    def _set_ver(self, i):
+        self.ver_i = i
+        self.scroll = 0.0
+        self._build_big()
+
+    def _build_big(self):
+        if self.big is not None:
+            destroy(self.big)
+        a = ar()
+        self.big = Entity(parent=camera.ui, z=-0.5)
+        dim = fullscreen_rect(self.big, "#000000", 0.55, z=0.03, collider=True)
+        dim.on_click = self.collapse
+        bw, bh = min(a - 0.1, 1.15), 0.8
+        self.big_w, self.big_h = bw, bh
+        self.frame = Entity(parent=self.big, z=0.0)
+        P = M.Panel(self.frame, (0, 0), (bw, bh), alpha=0.97, border=UI["cyan"])
+        P.bg.collider = "box"
+        M.label("НОВОСТИ И ОБНОВЛЕНИЯ", P, (-bw / 2 + 0.03, bh / 2 - 0.04), 1.2, UI["cyan"], bold=True)
+        M.Btn("Свернуть  ˅" if M._supported("˅") else "Свернуть", P, (bw / 2 - 0.1, bh / 2 - 0.04), (0.16, 0.04),
+              text_scale=0.7, on_click=self.collapse)
+        # версии слева
+        vx = -bw / 2 + 0.03
+        for i, ch in enumerate(D.CHANGELOG):
+            y = bh / 2 - 0.11 - i * 0.075
+            sel = i == self.ver_i
+            M.Btn("", P, (vx + 0.1, y), (0.2, 0.065), color="#0b2a3a" if sel else UI["panel_hi"],
+                  border=UI["cyan"] if sel else UI["border"], on_click=lambda i=i: self._set_ver(i))
+            M.label(ch["ver"], P, (vx + 0.015, y + 0.012), 0.95, UI["text"] if sel else UI["text_dim"],
+                    origin=(-0.5, 0), bold=True, z=-0.06)
+            M.label(f"изменений: {len(ch['items'])}", P, (vx + 0.015, y - 0.016), 0.52, UI["text_mute"],
+                    origin=(-0.5, 0), z=-0.06)
+            if i == 0:
+                M.Chip("НОВОЕ", P, (vx + 0.145, y + 0.012), UI["green"], "#0b1222", h=0.02, scale=0.5)
+        # список изменений справа, с прокруткой колесом
+        ch = D.CHANGELOG[self.ver_i]
+        cx0 = vx + 0.23
+        cw = bw / 2 - 0.03 - cx0
+        M.label(f"{ch['ver']} · {ch['title']}", P, (cx0, bh / 2 - 0.095), 0.9, UI["text"], bold=True)
+        self.view_top = bh / 2 - 0.135
+        self.view_bot = -bh / 2 + 0.03
+        self.list = Entity(parent=P, z=-0.02)
+        chars = max(30, int(cw / 0.0108))
+        y = 0.0
+        self.rows = []
+        for txt in ch["items"]:
+            lines = wrap(txt, chars)
+            n = lines.count("\n") + 1
+            dot = M.ui_rect(self.list, (cx0 + 0.006, -y - 0.012), (0.008, 0.008), UI["cyan"], 1.0, 0.002)
+            lb = M.label(lines, self.list, (cx0 + 0.022, -y), 0.68, UI["text_dim"])
+            h = n * 0.0178 + 0.02
+            self.rows.append((dot, lb, y, h))
+            y += h
+        self.content_h = y
+        self.max_scroll = max(0.0, y - (self.view_top - self.view_bot))
+        self.scroll = D.clamp(self.scroll, 0.0, self.max_scroll)
+        if self.max_scroll > 0:
+            M.label("колесо мыши — прокрутка", P, (bw / 2 - 0.03, -bh / 2 + 0.018), 0.5, UI["text_mute"],
+                    origin=(0.5, 0))
+        self._apply_scroll()
+
+    def _apply_scroll(self):
+        self.list.y = self.view_top + self.scroll
+        for dot, lb, y, h in self.rows:
+            top = self.view_top - y + self.scroll
+            vis = top <= self.view_top + 0.001 and top - h >= self.view_bot - 0.001
+            if dot.enabled != vis:
+                dot.enabled = vis
+                lb.enabled = vis
+
+    def input(self, key):
+        if not self.expanded:
+            return
+        if key in ("scroll down", "scroll up") and self.max_scroll > 0:
+            self.scroll = D.clamp(self.scroll + (0.06 if key == "scroll down" else -0.06), 0.0, self.max_scroll)
+            self._apply_scroll()
+
+    def update(self):
+        if self.big is not None and self.anim < 1.0:
+            from ursina import time as utime
+            self.anim = min(1.0, self.anim + utime.dt / 0.18)
+            k = ease_out_back(self.anim)
+            self.frame.scale = (0.6 + 0.4 * k, 0.3 + 0.7 * k, 1)
+
+    def on_destroy(self):
+        if self.big is not None:
+            destroy(self.big)
+            self.big = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1194,7 +1382,7 @@ class HangarScreen:
             y -= 0.035
             M.Bar(P, (0, y), (0.4, 0.012), UI["xp"], value=frac, radius=0.006)
         else:
-            M.label("Не открыта — выпадает из яиц в магазине", P, (x0, y), 0.78, UI["text_mute"])
+            M.label("Не открыта — купите ниже или выбейте из яйца", P, (x0, y), 0.74, UI["text_mute"])
             y -= 0.035
         y -= 0.03
         stats = D.compute_stats(bid, lvl, stars, evo)
@@ -1230,8 +1418,39 @@ class HangarScreen:
             M.Btn("ПРОКАЧКА" + ("  (!)" if ready else ""), P, (0, -0.385), (0.4, 0.055), accent=UI["amber"],
                   on_click=self.open_upgrade, text_scale=1.0, color="#2a200b" if ready else UI["panel_hi"])
         else:
-            M.Btn("В МАГАЗИН", P, (0, -0.35), (0.4, 0.065), accent=UI["amber"], bold=True,
-                  on_click=lambda: self.game.goto("shop"))
+            pr = D.bird_price(bid)
+            pp = pr["parts"]
+            M.label(f"Контент: {pr['points']} (скины {pp['skins']} · анимации {pp['anims']} · развитие {pp['dev']})",
+                    P, (0, -0.255), 0.56, UI["text_mute"], origin=(0, 0))
+            M.Btn(f"КУПИТЬ ЗА {D.fmt_int(pr['sp'])} {D.SP_NAME}", P, (0, -0.292), (0.4, 0.048),
+                  accent=UI["violet"], bold=True, disabled=s.sp < pr["sp"], on_click=lambda: self._buy_bird("sp"))
+            M.Btn(f"КУПИТЬ ЗА {D.fmt_int(pr['feathers'])} ПЕРЬЕВ", P, (0, -0.346), (0.4, 0.048),
+                  accent=UI["amber"], bold=True, disabled=s.feathers < pr["feathers"],
+                  on_click=lambda: self._buy_bird("feathers"))
+            M.Btn("или выбить из яйца в магазине", P, (0, -0.397), (0.4, 0.04), on_click=lambda: self.game.goto("shop"),
+                  text_scale=0.8)
+
+    def _buy_bird(self, cur):
+        bid = self.cur
+        b = D.get_bird(bid)
+        pr = D.bird_price(bid)
+        what = f"{D.fmt_int(pr['sp'])} {D.SP_NAME}" if cur == "sp" else f"{D.fmt_int(pr['feathers'])} перьев"
+
+        def go():
+            ok, msg = self.game.save.buy_bird(bid, cur)
+            if ok:
+                self.game.save.select(bid)
+                self.game.save.save()
+                self.game.audio.play("buy", 0.9)
+                self.game.audio.play(f"hatch{min(6, max(1, int(b['wG'])))}", 0.6)
+                self.game.toast(msg, D.RARITIES[b["wG"]]["color"])
+                self.game.stage.fx.burst(Vec3(0, 1, 0), D.RARITIES[b["wG"]]["color"], 30 + 8 * b["wG"], 7, 1.0, 0.16,
+                                         gravity=-2)
+                self._refresh_all()
+            else:
+                self.game.toast(msg, UI["red"])
+                self.game.audio.play("error", 0.6)
+        self.game.modal("Покупка птицы", f"Купить «{b['name']}» за {what}?", on_yes=go, yes="КУПИТЬ")
 
     def _to_battle(self):
         self.game.save.select(self.cur)
@@ -1312,17 +1531,20 @@ class HangarScreen:
         cur = st["skin"] if st else 0
         n = len(skins)
         w = min(0.16, 0.56 / n - 0.01)
+        sw = min(0.018, (w - 0.024) / 4.4)
+        ls = 0.65 if n <= 3 else (0.55 if n == 4 else 0.48)
         for i, sk in enumerate(skins):
             x = -0.28 + w / 2 + i * (w + 0.01)
             c = D.bird_colors(bid, i, bool(st and st["evolved"]))
-            btn = M.Btn("", P, (x, -0.01), (w, 0.12), color="#101a30", border=UI["cyan"] if i == cur else "#26324a",
-                        on_click=lambda i=i: self._skin(i))
+            M.Btn("", P, (x, -0.01), (w, 0.12), color="#101a30", border=UI["cyan"] if i == cur else "#26324a",
+                  on_click=lambda i=i: self._skin(i))
+            x0 = x - (4 * sw + 3 * sw * 0.25) / 2 + sw / 2
             for k, key in enumerate(("body", "wing", "belly", "accent")):
-                M.ui_rect(P, (x - w / 2 + 0.02 + k * 0.022, 0.02), (0.018, 0.018), c[key], 1.0, 0.004, z=-0.07)
-            M.label(sk["name"], P, (x, -0.02), 0.65, UI["text"], origin=(0, 0), z=-0.07)
-            fx = "частицы и сияние" if sk.get("particles") else ("сияние" if sk.get("glow") else "")
+                M.ui_rect(P, (x0 + k * sw * 1.25, 0.02), (sw, sw), c[key], 1.0, 0.004, z=-0.07)
+            M.label(sk["name"], P, (x, -0.02), ls, UI["text"], origin=(0, 0), z=-0.07)
+            fx = ("частицы" if n > 3 else "частицы и сияние") if sk.get("particles") else ("сияние" if sk.get("glow") else "")
             if fx:
-                M.label(fx, P, (x, -0.045), 0.5, UI["amber"], origin=(0, 0), z=-0.07)
+                M.label(fx, P, (x, -0.045), 0.5 if n <= 3 else 0.42, UI["amber"], origin=(0, 0), z=-0.07)
         if n == 1:
             M.label("У этой птицы один облик", P, (0.1, -0.01), 0.7, UI["text_mute"], origin=(0, 0))
 
@@ -1703,9 +1925,19 @@ class HatchCinematic:
         self.egg.y = 7.0
         st.cy_t = 1.0
         st.dist_t = 5.2
-        game.audio.duck_music(0.35, 7.0)
-        self.rarity = res["rarity"]
+        self.rarity = r = int(res["rarity"])
         self.rcol = D.RARITIES[self.rarity]["color"]
+        game.audio.duck_music(max(0.12, 0.35 - 0.04 * (r - 1)), 7.0 + r)
+        # чем реже птица — тем дольше нагнетание
+        k = 1.0 + 0.07 * (r - 1)
+        land = self.TL["land"]
+        self.TL = {n_: (v if v <= land else land + (v - land) * k) for n_, v in self.TL.items()}
+        self.pending = []           # (время, функция) — отложенные эффекты
+        self.rays = None
+        self.shake = 0.0
+        self.mote_acc = 0.0
+        self.confetti_acc = 0.0
+        self.orbit_a = 0.0
 
     def _at(self, name):
         if name in self.fired:
@@ -1738,21 +1970,57 @@ class HatchCinematic:
             st.fx.burst(Vec3(0, 0.4, 0), "#8b6136", 10, 3, 0.6, 0.12, gravity=-6)
         elif k.startswith("crack"):
             n = int(k[-1])
+            r = self.rarity
             self.egg.set_crack({1: 0.34, 2: 0.66, 3: 0.95}[n])
             if not silent:
                 g.audio.play("crack", 0.9 + n * 0.1, pitch=0.9 + n * 0.1)
             st.fx.burst(Vec3(0, 1.2, 0), D.EGGS[self.egg_id]["shell"], 4 + n * 3, 3, 0.5, 0.08, gravity=-8)
+            # редкие: из трещин уже сочится свет их цвета
+            if r >= 4 and n >= (2 if r == 4 else 1):
+                egg = D.EGGS[self.egg_id]
+                self.egg.set_colors(egg["shell"], egg["spots"], self.rcol)
+                st.fx.burst(Vec3(0, 1.2, 0), self.rcol, 3 + n * (r - 2), 2.5, 0.8, 0.07, gravity=1.5)
+            if r >= 5:
+                self.shake = max(self.shake, 0.15 * n)
         elif k == "flash":
-            self.flash.color = M.col("#ffffff", 0.95)
+            r = self.rarity
+            rc = self.rcol
+            self.flash.color = M.col("#ffffff" if r < 4 else D.mix_hex("#ffffff", rc, 0.35), 0.95)
             g.audio.play("shatter", 1.0)
+            g.audio.play(f"hatch{r}", min(1.0, 0.7 + 0.06 * r))
             self.egg.enabled = False
-            st.fx.shards(Vec3(0, 1.0, 0), D.EGGS[self.egg_id]["shell"], 26, 0.25)
-            st.fx.burst(Vec3(0, 1.0, 0), self.rcol, 30, 7, 1.0, 0.16, gravity=-2)
+            c0 = Vec3(0, 1.0, 0)
+            st.fx.shards(c0, D.EGGS[self.egg_id]["shell"], 26, 0.25)
+            st.fx.burst(c0, rc, 30 + 14 * (r - 1), 7 + r, 1.0 + 0.1 * r, 0.16, gravity=-2,
+                        colors=[rc, "#ffffff", D.mix_hex(rc, "#ffffff", 0.5)] if r >= 3 else None)
+            if r >= 2:
+                st.fx.ring(Vec3(0, 0.1, 0), 2.5 + r, rc, life=0.6)
+            if r >= 3:
+                self.pending.append((self.t + 0.18, lambda: st.fx.ring(Vec3(0, 0.1, 0), 4.0 + r, "#ffffff", 0.7, alpha=0.7)))
+                st.fx.burst(c0, "#ffffff", 10 + 4 * r, 4, 1.4, 0.06, gravity=0.5, mesh="star2d")
+            if r >= 4:
+                st.fx.sphere(c0, 1.2 + 0.3 * r, rc, life=0.55, alpha=0.45)
+                st.fx.feathers(c0, rc, 6 + 2 * r)
+                self.shake = max(self.shake, 0.6 + 0.15 * (r - 4))
+            if r >= 5:
+                def flash2():
+                    self.flash.color = M.col(D.mix_hex("#ffffff", rc, 0.5), 0.7)
+                    st.fx.ring(Vec3(0, 0.1, 0), 9.0, rc, 0.9, alpha=0.8)
+                self.pending.append((self.t + 0.3, flash2))
+            if r >= 6:
+                for i in range(7):
+                    a = i / 7 * math.tau
+                    st.fx.lightning((math.cos(a) * 4.0, 9.0, math.sin(a) * 4.0), (0, 0.9, 0), rc, 0.4, 0.1, 0.9)
+                self.pending.append((self.t + 0.45, lambda: [st.fx.lightning(
+                    (random.uniform(-4, 4), 10.0, random.uniform(-4, 4)), (0, 0.9, 0), "#ffffff", 0.3, 0.08, 1.0)
+                    for _ in range(4)]))
+                self.pending.append((self.t + 0.6, lambda: st.fx.ring(Vec3(0, 0.1, 0), 12.0, "#ffffff", 1.0, alpha=0.6)))
         elif k == "silhouette":
             bid = self.res["bird"]
             bst = g.save.bird(bid)
             self.bird = M.BirdModel(bid, 0, bool(bst and bst["evolved"]), parent=st.root,
                                     particles=g.quality()["particles"] > 0.3)
+            self.bird.fx_sink = st.fx
             self.bscale = 1.15 * D.get_bird(bid).get("size", 1.0)
             self.bird.scale = 0.01
             self.bird.y = 0.2
@@ -1764,14 +2032,23 @@ class HatchCinematic:
             vf = 2 * math.atan(math.tan(hf / 2) / max(ar(), 0.1))
             st.cy_t = 0.2 + h * 0.62
             st.dist_t = max(h * 0.62, self.bird.radius * self.bscale * 1.05, 0.7) / math.tan(vf / 2) * 1.9
+            self.bh = h
+            if self.rarity >= 4:
+                # веер лучей за птицей
+                piv = Entity(parent=st.root, billboard=True)
+                rays = M.E(M.sunburst_mesh(12 + 2 * self.rarity), parent=piv, color=self.rcol, emissive=1.0,
+                           alpha=0.0, fog=False)
+                # обычное смешивание: на ярком фоне аддитив съедает цвет редкости
+                M.make_transparent(rays)
+                rays.setBin("fixed", 10)
+                self.rays = (piv, rays)
+                self.rays_col = D.mix_hex(self.rcol, "#ffffff", 0.2)
         elif k == "color":
             if not silent:
                 g.audio.play("whoosh", 0.7)
         elif k == "name":
             self._show_name()
-            if self.rarity >= 4:
-                g.audio.play("fanfare", 1.0)
-            else:
+            if self.rarity <= 3:
                 g.audio.play("star", 0.9)
         elif k == "result":
             self._show_result()
@@ -1783,6 +2060,12 @@ class HatchCinematic:
         M.label(D.RARITIES[self.rarity]["name"].upper(), self.info, (0, 0.33), 1.0, rc, origin=(0, 0), bold=True)
         M.label(b["name"], self.info, (0, 0.27), 2.6, UI["text"], origin=(0, 0), bold=True)
         M.label(f"{b['sp']} · {D.CLASSES[b['cls']]['name']}", self.info, (0, 0.215), 0.9, UI["text_dim"], origin=(0, 0))
+        if self.rarity >= 4:
+            # светящаяся плашка редкости; у легендарных и мифических — пульсирует
+            self.band_col = D.mix_hex(rc, "#000000", 0.55)
+            self.band = M.ui_rect(self.info, (0, 0.33), (0.3 + 0.03 * self.rarity, 0.04), self.band_col, 0.7, 0.02,
+                                  z=0.01)
+            self.band_t = 0.0
         stars = D.start_stars(bid)
         self.stars = M.StarRow(self.info, (0, 0.17), 0, 6, 0.032, 0.006, origin="center",
                                color_on=D.STARS[max(1, stars)]["color"])
@@ -1816,6 +2099,67 @@ class HatchCinematic:
         self.shop.top.refresh()
         self.game.audio.play("coin" if not r["new"] else "victory", 0.8)
 
+    def _rarity_fx(self, dt):
+        """Эффекты, растущие с редкостью: лучи, искры, конфетти, орбита, тряска."""
+        st = self.game.stage
+        r = self.rarity
+        t = self.t
+        TL = self.TL
+        due = [p for p in self.pending if p[0] <= t]
+        if due:
+            self.pending = [p for p in self.pending if p[0] > t]
+            for _, fn in due:
+                fn()
+        # свет из трещин перед вспышкой
+        if r >= 3 and TL["crack1"] <= t < TL["flash"]:
+            self.mote_acc += dt * (4 + 5 * (r - 2)) * max(0.3, st.fx.q)
+            while self.mote_acc >= 1:
+                self.mote_acc -= 1
+                a = random.uniform(0, math.tau)
+                st.fx.mote(Vec3(math.cos(a) * 0.5, random.uniform(0.6, 1.6), math.sin(a) * 0.5),
+                           random.choice([self.rcol, "#ffffff"]), 0.05, 1.2,
+                           (math.cos(a) * 0.4, random.uniform(0.6, 1.4), math.sin(a) * 0.4), 0.9, mesh="star2d")
+        # веер лучей
+        if self.rays is not None and self.bird is not None:
+            piv, rays = self.rays
+            cam = camera.world_position
+            c = Vec3(0, 0.2 + self.bh * 0.5, 0)
+            d = c - cam
+            d = d.normalized() if d.length() > 0.01 else Vec3(0, 0, 1)
+            piv.position = c + d * (self.bird.radius * self.bscale + 0.6)
+            k = D.clamp((t - TL["silhouette"]) / 0.6, 0, 1)
+            size = (2.6 + 0.5 * r) * max(self.bh, 0.8) * (0.4 + 0.6 * smooth(k))
+            rays.scale = size
+            rays.rotation_z += dt * (14 + 6 * (r - 4))
+            a = (0.5 + 0.1 * (r - 4)) * smooth(k) * (0.85 + 0.15 * math.sin(t * 3.0))
+            M.set_color(rays, self.rays_col, a)
+        # конфетти для легендарных и мифических
+        if r >= 5 and TL["flash"] <= t < TL["result"] + 2.0:
+            self.confetti_acc += dt * (6 if r == 5 else 10) * max(0.3, st.fx.q)
+            pal = [self.rcol, "#ffffff", "#22d3ee", "#f472b6", "#a3e635", "#fbbf24"]
+            while self.confetti_acc >= 1:
+                self.confetti_acc -= 1
+                st.fx.burst(Vec3(random.uniform(-3, 3), 5.5, random.uniform(-2.5, 1.5)), self.rcol, 3, 1.2, 2.4,
+                            0.07, gravity=-2.2, up=0.2, colors=pal, mesh="feather" if random.random() < 0.3 else "box")
+        # мифическая: искры кружат вокруг птицы
+        if r >= 6 and self.bird is not None and t >= TL["color"]:
+            self.orbit_a += dt * 3.2
+            rr = self.bird.radius * self.bscale + 0.5
+            for j in range(3):
+                a = self.orbit_a + j * math.tau / 3
+                y = 0.3 + self.bh * (0.5 + 0.35 * math.sin(self.orbit_a * 1.3 + j))
+                st.fx.trail(Vec3(math.cos(a) * rr, y, math.sin(a) * rr), self.rcol if j else "#ffffff", 0.09, 0.45)
+        # тряска камеры
+        if self.shake > 0:
+            st.cy += random.uniform(-1, 1) * self.shake * 0.08
+            st.yaw += random.uniform(-1, 1) * self.shake * 1.2
+            self.shake = max(0.0, self.shake - dt * 1.6)
+        # пульс плашки редкости
+        if getattr(self, "band", None) is not None:
+            self.band_t += dt
+            w = 0.5 + 0.5 * math.sin(self.band_t * (5 if r >= 6 else 3))
+            M.set_color(self.band, D.mix_hex(self.band_col, self.rcol, (0.15 if r >= 5 else 0.05) * w), 0.72)
+
     def update(self, dt):
         self.t += dt
         TL = self.TL
@@ -1823,6 +2167,7 @@ class HatchCinematic:
         for k in ("land", "crack1", "crack2", "crack3", "flash", "silhouette", "color", "name", "result"):
             if self._at(k):
                 self._event(k)
+        self._rarity_fx(dt)
         t = self.t
         # падение с отскоком
         if t < TL["land"]:
@@ -1874,6 +2219,9 @@ class HatchCinematic:
 
     def destroy(self):
         st = self.game.stage
+        if self.rays is not None:
+            destroy(self.rays[0])
+            self.rays = None
         if self.bird is not None:
             destroy(self.bird)
             self.bird = None
@@ -2049,6 +2397,37 @@ def map_poster(map_id, W=176, H=352):
         for _ in range(60):
             x, y = rng.randint(0, W), rng.randint(0, H)
             dr.ellipse([x - 1, y - 1, x + 1, y + 1], fill=(255, 255, 255))
+    elif map_id == "harbor":
+        # море справа, причал, кран, контейнеры, маяк
+        dr.polygon([(W * 0.48, hy), (W, hy), (W, H), (W * 0.62, H)], fill=_rgb("#1e5a7a"))
+        for _ in range(14):
+            y = rng.randint(hy + 6, H - 40)
+            x = rng.randint(int(W * 0.6), W - 20)
+            dr.line([(x, y), (x + 18, y)], fill=(253, 186, 116), width=1)
+        dr.polygon([(W * 0.42, hy + 4), (W * 0.56, hy + 4), (W * 0.7, H), (W * 0.5, H)], fill=(120, 84, 52))
+        for i, c in enumerate(("#b91c1c", "#1d4ed8", "#15803d", "#c2410c", "#0f766e", "#6d28d9")):
+            row, k = divmod(i, 3)
+            x = 4 + k * 26
+            y = hy + 10 - row * 22
+            dr.rectangle([x, y - 20, x + 24, y], fill=_shade(c, -0.15))
+            for rx in range(x + 3, x + 22, 4):
+                dr.line([(rx, y - 18), (rx, y - 2)], fill=_shade(c, -0.35))
+        cx = W * 0.62
+        dr.line([(cx, hy + 6), (cx, hy - 150)], fill=(250, 204, 21), width=5)
+        dr.line([(cx + 30, hy + 6), (cx + 30, hy - 150)], fill=(250, 204, 21), width=5)
+        dr.rectangle([cx - 50, hy - 158, cx + 80, hy - 148], fill=(250, 204, 21))
+        dr.line([(cx - 20, hy - 148), (cx - 20, hy - 90)], fill=(40, 40, 50), width=1)
+        dr.rectangle([cx - 30, hy - 92, cx - 10, hy - 80], fill=(29, 78, 216))
+        lx = W - 22
+        dr.polygon([(lx - 9, hy), (lx + 9, hy), (lx + 5, hy - 120), (lx - 5, hy - 120)], fill=(241, 245, 249))
+        for k in range(3):
+            y0 = hy - 30 - k * 34
+            dr.polygon([(lx - 8, y0), (lx + 8, y0), (lx + 7.5, y0 - 12), (lx - 7.5, y0 - 12)], fill=(220, 38, 38))
+        dr.rectangle([lx - 7, hy - 134, lx + 7, hy - 120], fill=(253, 224, 71))
+        for _ in range(5):
+            x, y = rng.randint(10, W - 10), rng.randint(40, hy - 120)
+            dr.arc([x - 6, y - 3, x, y + 3], 200, 340, fill=(30, 30, 40), width=2)
+            dr.arc([x, y - 3, x + 6, y + 3], 200, 340, fill=(30, 30, 40), width=2)
     else:
         for i in range(6):
             x = rng.randint(0, W)
@@ -2081,8 +2460,7 @@ def map_poster(map_id, W=176, H=352):
 
 class PlayScreen:
     """Категории сверху, под-режимы, слева — описание/статус/сложность/птица,
-    справа — вертикальные постеры карт с галочками, внизу справа — «В БОЙ».
-    Поиск матча → «МАТЧ НАЙДЕН» → принять (или автостарт)."""
+    справа — вертикальные постеры карт с галочками, внизу справа — «В БОЙ» (сразу в бой)."""
 
     def __init__(self, game, **kw):
         self.game = game
@@ -2098,8 +2476,7 @@ class PlayScreen:
         cat_modes = D.CATEGORY_BY_ID[self.cat]["modes"]
         self.mode = mode if mode in cat_modes else cat_modes[0]
         self.diff = last.get("difficulty", "normal") if last.get("difficulty") in D.DIFFICULTIES else "normal"
-        self.search = None          # None / {"t", "dur"} — идёт поиск
-        self.found = None           # всплывашка «Матч найден»
+        self._launching = False
         self._tick_t = 0.0
         game.audio.play_music("menu")
         fullscreen_rect(self.root, UI["bg"], 0.78, z=0.1)
@@ -2116,7 +2493,7 @@ class PlayScreen:
         self._build()
 
     def busy(self):
-        return self.search is not None or self.found is not None
+        return self._launching
 
     # ── данные ───────────────────────────────────────────────────────────
     def _locked(self):
@@ -2158,13 +2535,16 @@ class PlayScreen:
         # под-режимы
         cat = D.CATEGORY_BY_ID[self.cat]
         mx = x0
-        for mid in cat["modes"]:
-            md = D.MODES[mid]
+        many = len(cat["modes"]) > 5
+        txts = [D.MODES[mid]["short" if many else "name"] for mid in cat["modes"]]
+        ws = [max(0.12 if many else 0.16, len(M.T(t)) * 0.0135 + 0.04) for t in txts]
+        avail = a - 0.06 - 0.008 * (len(ws) - 1)
+        k = min(1.0, avail / max(1e-6, sum(ws)))
+        for mid, lbl_txt, w in zip(cat["modes"], txts, ws):
+            w *= k
             sel = mid == self.mode
-            lbl_txt = md["name"]
-            w = max(0.16, len(M.T(lbl_txt)) * 0.0135 + 0.04)
             M.Btn(lbl_txt, self.ui, (mx + w / 2, 0.315), (w, 0.044), color="#0b2a3a" if sel else UI["panel_hi"],
-                  border=UI["cyan"] if sel else UI["border"], text_scale=0.8, bold=sel,
+                  border=UI["cyan"] if sel else UI["border"], text_scale=0.8 * max(0.75, k), bold=sel,
                   on_click=lambda m=mid: self._set_mode(m))
             mx += w + 0.008
         # ── левая колонка
@@ -2178,7 +2558,7 @@ class PlayScreen:
         if md.get("teams"):
             n = md["players"] // 2
             rows.append(("Формат", f"{n} × {n}"))
-        elif self.mode == "waves":
+        elif D.mode_base(self.mode) == "waves":
             rows.append(("Формат", "1 против волн"))
         else:
             rows.append(("Птиц", str(md["players"])))
@@ -2254,9 +2634,9 @@ class PlayScreen:
         M.label(cls["name"], B, (-lw / 2 + 0.175, 0.035), 0.7, cls["color"])
         M.StarRow(B, (-lw / 2 + 0.175, 0.005), st["stars"], 6, 0.018, 0.003, color_on=D.STARS[st["stars"]]["color"])
         M.label(f"Ур. {st['level']}", B, (-lw / 2 + 0.315, 0.005), 0.7, UI["text_dim"], origin=(-0.5, 0))
-        if self.mode == "carpet" and D.can_fly(bid, st["evolved"]):
+        if md.get("no_flight") and D.can_fly(bid, st["evolved"]):
             M.label("Здесь ваша птица ходит пешком", B, (-lw / 2 + 0.175, -0.03), 0.56, UI["amber"])
-        elif self.mode == "carpet":
+        elif md.get("no_flight"):
             M.label("Нелетающая птица — бонус режима!", B, (-lw / 2 + 0.175, -0.03), 0.56, UI["green"])
         M.Btn("Сменить птицу", B, (-lw / 2 + 0.25, -0.065), (0.15, 0.038), text_scale=0.66,
               on_click=lambda: g.goto("hangar"))
@@ -2303,7 +2683,6 @@ class PlayScreen:
         diff_name = D.DIFFICULTIES[s.ranked_difficulty(self.mode) or self.diff]["name"]
         summary = f"{md['name']} · карт: {len(sel)} · {diff_name}"
         M.label(summary, self.ui, (rx1 - 0.36, -0.41), 0.75, UI["text_dim"], origin=(0.5, 0))
-        self.status_lbl = M.label("", self.ui, (rx1 - 0.36, -0.44), 0.72, UI["cyan"], origin=(0.5, 0.5))
 
     def _map_card(self, mp, x, y, w, h, on, locked):
         m = D.MAPS[mp]
@@ -2410,73 +2789,20 @@ class PlayScreen:
             self.hyper_lbl.color = M.col(UI["red"])
 
     def _go(self):
-        if self.search is not None:
-            self._cancel()
+        """Без фейкового поиска: сразу в бой на случайной из отмеченных карт."""
+        if self._launching or self._locked() or not self._selected():
             return
-        if self.busy() or self._locked() or not self._selected():
-            return
-        self.search = {"t": 0.0, "dur": random.uniform(1.6, 3.4)}
-        self.go_btn.set_text("ОТМЕНА")
-        self.go_btn.set_color("#3a1420")
-        self.go_btn.set_border(UI["red"])
-        self.game.audio.play("whoosh", 0.6)
-
-    def _cancel(self):
-        self.search = None
-        if self.found is not None:
-            destroy(self.found["root"])
-            self.found = None
-        self._build()
-
-    def _match_found(self):
-        self.search = None
+        self._launching = True
         g = self.game
         mp = random.choice(self._selected())
-        md = D.MODES[self.mode]
         diff = g.save.ranked_difficulty(self.mode) or self.diff
-        root = Entity(parent=camera.ui, z=-0.6)
-        fullscreen_rect(root, "#000000", 0.55, z=0.02, collider=True)
-        P = M.Panel(root, (0, 0.02), (0.62, 0.42), alpha=0.97, border=UI["green"])
-        M.label("МАТЧ НАЙДЕН", P, (0, 0.17), 2.0, UI["green"], origin=(0, 0), bold=True)
-        Entity(parent=P, model="quad", texture=map_poster(mp), scale=(0.56, 0.11), y=0.075, z=-0.01,
-               texture_scale=(1, 0.098), texture_offset=(0, 0.5))
-        M.label(f"{D.MAPS[mp]['name']}", P, (0, 0.075), 1.2, UI["text"], origin=(0, 0), bold=True, z=-0.02)
-        M.label(f"{md['name']} · {D.DIFFICULTIES[diff]['name']}", P, (0, 0.003), 0.8, UI["text_dim"], origin=(0, 0))
-        n = max(2, md["players"])
-        dots = []
-        dw = min(0.04, 0.5 / n)
-        for i in range(n):
-            dots.append(M.ui_rect(P, (-(n - 1) * dw / 2 + i * dw, -0.04), (dw * 0.7, 0.018), "#334155", 1.0, 0.004,
-                                  z=-0.02))
-        bar = M.Bar(P, (0, -0.075), (0.5, 0.01), UI["green"], value=1.0)
-        M.Btn("ПРИНЯТЬ", P, (0, -0.135), (0.3, 0.07), color="#14532d", accent=UI["green"], bold=True, text_scale=1.4,
-              on_click=self._accept)
-        self.found = {"root": root, "map": mp, "diff": diff, "t": 0.0, "dur": 8.0, "dots": dots, "bar": bar,
-                      "accepted": False, "acc_t": 0.0}
-        g.audio.play("fanfare", 0.7)
-
-    def _accept(self):
-        f = self.found
-        if f is None or f["accepted"]:
-            return
-        f["accepted"] = True
-        f["acc_t"] = 0.0
-        self.game.audio.play("click", 0.8)
-
-    def _launch(self):
-        f = self.found
-        self.found = None
-        g = self.game
-        g.save.set_last(cat=self.cat, mode=self.mode, map_id=f["map"],
+        g.save.set_last(cat=self.cat, mode=self.mode, map_id=mp,
                         difficulty=self.diff if not D.MODES[self.mode].get("ranked") else None)
-        destroy(f["root"])
-        g.start_battle(self.mode, f["map"], f["diff"])
+        g.audio.play("whoosh", 0.6)
+        g.start_battle(self.mode, mp, diff)
 
     def _back(self):
-        if self.busy():
-            self._cancel()
-        else:
-            self.game.goto("menu")
+        self.game.goto("menu")
 
     # ── кадр ─────────────────────────────────────────────────────────────
     def update(self, dt):
@@ -2484,44 +2810,14 @@ class PlayScreen:
         if self._tick_t >= 1.0:
             self._tick_t = 0.0
             self._tick_hyper()
-        if self.search is not None:
-            sr = self.search
-            sr["t"] += dt
-            dots = "." * (int(sr["t"] * 3) % 4)
-            M.set_text(self.status_lbl, f"Поиск матча{dots}  {D.fmt_time(sr['t'])}")
-            if sr["t"] >= sr["dur"]:
-                self._match_found()
-        elif self.found is not None:
-            f = self.found
-            f["t"] += dt
-            n = len(f["dots"])
-            k = D.clamp(f["t"] / 1.8, 0, 1) if not f["accepted"] else 1.0
-            ready = int(k * (n - 1)) + (1 if f["accepted"] else 0)
-            if f["accepted"]:
-                f["acc_t"] += dt
-                ready = n
-            for i, d in enumerate(f["dots"]):
-                d.color = M.col(UI["green"] if i < ready else "#334155")
-            f["bar"].set(max(0.0, 1.0 - f["t"] / f["dur"]))
-            if (f["accepted"] and f["acc_t"] >= 0.6) or f["t"] >= f["dur"]:
-                self._launch()
 
     def input(self, key):
-        if self.found is not None:
-            if key in ("enter", "space"):
-                self._accept()
-            elif key == "escape":
-                self._cancel()
-            return
         if key == "escape":
             self._back()
         elif key == "enter":
             self._go()
 
     def destroy(self):
-        if self.found is not None:
-            destroy(self.found["root"])
-            self.found = None
         destroy(self.root)
 
 
@@ -2561,9 +2857,9 @@ class ResultsScreen:
         elif result.get("capture") is not None:
             ca, cb = result["capture"]
             stats.append(("Удержание", f"{int(round(ca * 100))}% : {int(round(cb * 100))}%"))
-        elif result["mode"] in ("br", "carpet"):
+        elif D.mode_base(result["mode"]) in ("br", "carpet"):
             stats.append(("Место", f"#{result['place']} / {result['total']}"))
-        if result["mode"] == "waves":
+        if D.mode_base(result["mode"]) == "waves":
             stats.append(("Волн отбито", str(result["wave"])))
         stats += [("Сбито", str(result["kills"])), ("Урон", D.fmt_int(result["damage"])),
                   ("Время", D.fmt_time(result["duration"]))]
@@ -2769,12 +3065,44 @@ class SettingsScreen:
                 UI["text_dim"])
         M.Btn("СБРОСИТЬ ПРОГРЕСС", Z, (0.15, -0.035), (0.26, 0.042), color="#2a0f1a", accent=UI["red"],
               text_scale=0.75, on_click=self._reset)
+        if g.admin_revealed:
+            M.Btn("Служебный доступ", P, (-0.13, -0.15), (0.34, 0.044), text_scale=0.7, color="#1a0f24",
+                  accent=UI["magenta"], border=UI["magenta"], on_click=g.ask_admin)
+            M.label("для разработчиков · нужен пароль", P, (0.05, -0.15), 0.56, UI["text_mute"], origin=(-0.5, 0))
         R = M.Panel(self.ui, (a / 2 - 0.36, -0.03), (0.66, 0.7), alpha=0.9)
         M.label("КЛАВИШИ", R, (-0.3, 0.31), 0.95, UI["cyan"], bold=True)
         for i, (k, v) in enumerate(D.CONTROLS):
             yy = 0.25 - i * 0.042
             M.Chip(k, R, (-0.3, yy), UI["panel_hi"], UI["text"], h=0.03, scale=0.62, bold=True)
             M.label(v, R, (-0.14, yy), 0.66, UI["text_dim"], origin=(-0.5, 0))
+        # номер сборки: 5 кликов — открывает секретный пункт (как «режим разработчика»)
+        bl = M.label(f"Сборка {D.VERSION_FULL} · {D.BUILD_ID}", R, (-0.3, -0.31), 0.6, UI["text_mute"],
+                     origin=(-0.5, 0))
+        bw = M.text_width(bl)
+        hb = M.Btn("", R, (-0.3 + bw / 2, -0.31), (bw + 0.02, 0.032), border=False, sound=None,
+                   on_click=self._build_click, z=-0.005)
+        hb.color = M.col(UI["bg"], 0.0)
+        hb.highlight_color = M.col("#ffffff", 0.02)
+        hb.pressed_color = M.col("#ffffff", 0.04)
+
+    def _build_click(self):
+        g = self.game
+        if g.admin_revealed:
+            g.toast("Служебный доступ уже открыт", UI["magenta"])
+            return
+        now = time.time()
+        if now - getattr(self, "_bc_t", 0.0) > 2.5:
+            self._bc_n = 0
+        self._bc_t = now
+        self._bc_n = getattr(self, "_bc_n", 0) + 1
+        left = D.ADMIN_SECRET_CLICKS - self._bc_n
+        if left <= 0:
+            g.admin_revealed = True
+            g.audio.play("zap", 0.6)
+            g.toast("Открыт пункт «Служебный доступ»", UI["magenta"])
+            self._build()
+        elif left <= 2:
+            g.toast(f"Ещё {left}…", UI["text_dim"])
 
     def _tab_gfx(self):
         g = self.game
@@ -2834,7 +3162,8 @@ class SettingsScreen:
                     int(st.get("gfx_fps_limit", 0)), lambda v: self._set("gfx_fps_limit", v), text_scale=0.7)
         self._toggle_row(P, lx + 1.03 if pw > 1.3 else lx, y if pw > 1.3 else y - 0.052, 0.22, "gfx_vsync",
                          "V-Sync")
-        M.label("MSAA и V-Sync применяются после перезапуска игры.", P, (lx, -0.35), 0.62,
+        M.label("MSAA и V-Sync применяются после перезапуска игры. Масштаб рендера < 100% сильно "
+                "разгружает слабые видеокарты.", P, (lx, -0.36 if pw > 1.3 else -0.405), 0.6,
                 UI["amber"] if self.restart_note else UI["text_mute"])
 
     def _gfx_changed(self, k, v):
@@ -2918,7 +3247,7 @@ class AdminPanel:
         fullscreen_rect(self.root, "#000000", 0.6, z=0.02, collider=True)
         P = M.Panel(self.root, (0, 0), (0.72, 0.6), alpha=0.97, border=UI["magenta"])
         M.label("АДМИН-ПАНЕЛЬ", P, (0, 0.28), 1.5, UI["magenta"], origin=(0, 0.5), bold=True)
-        M.label("Секретный жест принят. Для тестов и баловства.", P, (0, 0.22), 0.75, UI["text_dim"], origin=(0, 0.5))
+        M.label("Служебный доступ. Для тестов и баловства.", P, (0, 0.22), 0.75, UI["text_dim"], origin=(0, 0.5))
         s = game.save
         cur = s.selected
         acts = [

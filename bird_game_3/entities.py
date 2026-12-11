@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — entities.py
+BIRD GAME 3 v3.10 — entities.py
 Птица в бою: лётная физика со сваливанием, бег/посадка/провода, стамина и
 спринт, статусы и стихии, урон/щиты/блок, возрождение, табличка с именем.
 Снаряды: болты, перья, сферы, метеоры — с самонаведением и пробитием.
@@ -140,6 +140,7 @@ class Bird:
         self.model = M.BirdModel(bird_id, skin, evolved, parent=battle.root,
                                  particles=battle.quality["bird_fx"])
         self.model.scale = 1.15 * self.size
+        self.model.fx_sink = getattr(battle, "fx", None)
         self._lod_acc = 0.0
         self._hidden_far = False
         self.model.position = self.pos
@@ -373,10 +374,12 @@ class Bird:
             self.skill_cd = max(0.0, self.skill_cd - dt)
         self._update_block()
         self._update_stamina(dt)
+        p0 = Vec3(self.pos)     # копия: pos меняется на месте (+=)
         if self.forced is not None:
             self._update_forced(dt)
         else:
             self._physics(dt)
+        self._sweep(p0)
         self._collide(dt)
         self._update_model(dt)
 
@@ -525,6 +528,41 @@ class Bird:
             if end:
                 end(self)
 
+    def _sweep(self, p0):
+        """Пошаговое движение p0 → pos: быстрые рывки/пике/телепорт-рывки не
+        проскакивают сквозь тонкие стены (раньше коллизия проверялась только в
+        конечной точке кадра)."""
+        w = self.battle.world
+        r = self.r
+        dx, dy, dz = self.pos.x - p0.x, self.pos.y - p0.y, self.pos.z - p0.z
+        L = math.sqrt(dx * dx + dy * dy + dz * dz)
+        step = max(0.3, r * 0.9)
+        if L <= step:
+            return
+        n = min(48, int(math.ceil(L / step)))
+        sx, sy, sz = dx / n, dy / n, dz / n
+        x, y, z = p0.x, p0.y, p0.z
+        hit_wall = False
+        for _ in range(n):
+            x, y, z = w.clamp_bounds(x + sx, y + sy, z + sz)
+            fy = w.floor_y(x, z)
+            if y < fy:
+                y = fy
+            cx, cy, cz, _sup, wall = w.collide(x, y + r, z, r)
+            x, y, z = cx, cy - r, cz
+            if wall is not None:
+                nx, nz = wall
+                d = sx * nx + sz * nz
+                if d < 0:              # убираем составляющую «в стену» у оставшегося пути
+                    sx -= nx * d
+                    sz -= nz * d
+                hit_wall = True
+                if self.forced is not None and self.forced.get("stop_on_wall"):
+                    break
+        if hit_wall and self.forced is not None and self.forced.get("stop_on_wall"):
+            self.forced["t"] = 0.0
+        self.pos = Vec3(x, y, z)
+
     def _collide(self, dt):
         w = self.battle.world
         r = self.r
@@ -532,6 +570,9 @@ class Bird:
         cx, cy, cz, support, wall = w.collide(x, y + r, z, r)
         y = cy - r
         x, z = cx, cz
+        if w.point_blocked(x, y + r, z):
+            # застряли внутри геометрии (зажало между коллайдерами) — ищем ближайшее свободное место
+            x, y, z = w.free_spot(x, y, z, r)
         if wall is not None:
             nx, nz = wall
             dv = self.vel.x * nx + self.vel.z * nz

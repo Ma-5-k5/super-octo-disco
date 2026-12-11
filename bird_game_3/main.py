@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — main.py
+BIRD GAME 3 v3.10 — main.py
 Точка входа: окно Ursina, загрузка (генерация звука, превью птиц),
 переключение экранов, запуск/завершение боя, тосты, модалки, автосейв,
 режим окна и перестройка интерфейса при изменении размера окна.
@@ -64,8 +64,10 @@ class Game:
         DSP.set_cursor(False, force=True)
         DSP.install_resize_hook(self._on_resize)
         DSP.install_fast_loop(self.app)
+        DSP.install_tree_destroy()
         DSP.apply_fps_limit(st.get("gfx_fps_limit", 0))
         DSP.enable_msaa(st)
+        DSP.RENDER_SCALER.apply(D.graphics(st)["render_scale"])
         self._resize_t = -1.0
         self._last_size = DSP.current_size()
         self._layout_size = self._last_size
@@ -90,6 +92,10 @@ class Game:
         self.pending_end = None
         self.modals = []
         self.admin = None
+        self.admin_ok = False           # пароль введён в этой сессии
+        self.admin_revealed = False     # секретный пункт в настройках показан
+        self.admin_tries = 0
+        self.admin_lock_until = 0.0
         self.toasts = []
         self.toast_root = Entity(parent=camera.ui, z=-0.85, eternal=True)
         self.previews = {}
@@ -336,7 +342,25 @@ class Game:
     def modal_open(self):
         return bool(self.modals)
 
+    def ask_admin(self):
+        """Секретный пункт настроек: пароль → админ-панель."""
+        if self.admin_ok:
+            self.open_admin()
+            return
+        m = U.PasswordModal(self, on_ok=self._admin_granted)
+        self.modals.append(m)
+        DSP.set_cursor(False)
+
+    def _admin_granted(self):
+        self.admin_ok = True
+        self.admin_tries = 0
+        self.toast("Доступ разрешён", UI["magenta"])
+        self.open_admin()
+
     def open_admin(self):
+        if not self.admin_ok:
+            self.ask_admin()
+            return
         if self.admin is None:
             self.admin = U.AdminPanel(self)
             self.audio.play("zap", 0.7)
@@ -377,6 +401,7 @@ class Game:
         elif key == "show_fps":
             window.fps_counter.enabled = bool(v) and self.battle is None
         if key == "quality" or key.startswith("gfx_"):
+            DSP.RENDER_SCALER.apply(self.quality()["render_scale"])
             if self.stage is not None:
                 self.stage.fx.quality = self.quality()["particles"]
                 self.stage.apply_quality()

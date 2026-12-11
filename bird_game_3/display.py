@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — display.py
+BIRD GAME 3 v3.10 — display.py
 Окно без сюрпризов.
 
 Почему это отдельный модуль: в Ursina объект `window` сам является
@@ -13,7 +13,10 @@ WindowProperties и хранит размер, позицию, рамку и и�
   • режимы окна: оконный / без рамки / полный экран;
   • своя иконка (генерируется PIL, без внешних файлов);
   • лёгкий обработчик смены пропорций вместо штатного (тот перебирает все
-    сущности сцены на каждое событие и тормозит при растягивании окна).
+    сущности сцены на каждое событие и тормозит при растягивании окна);
+  • v3.10: destroy() удаляет ВСЁ поддерево — штатный убирал из списка сцены
+    только корень, а кнопки/надписи экрана оставались в нём навсегда
+    (+900 «мёртвых» сущностей за круг по меню — отсюда нарастающие лаги).
 """
 
 import os
@@ -232,6 +235,10 @@ def _on_aspect():
         camera.set_shader_input("window_size", [int(e) for e in application.base.win.getSize()])
     except Exception:
         pass
+    try:
+        RENDER_SCALER.resize()
+    except Exception:
+        pass
     fn = _resize_cb["fn"]
     if fn:
         fn(ar)
@@ -367,3 +374,233 @@ def install_fast_loop(app):
         return False
     app._update_task = app.taskMgr.add(_fast_update, "update")
     return True
+
+
+# ── удаление поддерева ────────────────────────────────────────────────────
+def _cleanup_entity(e, scene):
+    """То же, что делает штатный _destroy для одной сущности, но без
+    removeNode() (узел уходит вместе с корнем) и без поиска по списку."""
+    for anim in list(getattr(e, "animations", None) or ()):
+        try:
+            if anim:
+                anim.kill()
+        except Exception:
+            pass
+    try:
+        if e in scene.collidables:
+            scene.collidables.discard(e)
+    except Exception:
+        pass
+    try:
+        if hasattr(e, "clip") and hasattr(e, "stop"):
+            e.stop(False)
+    except Exception:
+        pass
+    od = getattr(e, "on_destroy", None)
+    if callable(od):
+        try:
+            od()
+        except Exception:
+            pass
+    oc = getattr(e, "_on_click", None)
+    if oc is not None:
+        from ursina.sequence import Sequence
+        if isinstance(oc, Sequence):
+            try:
+                oc.kill()
+            except Exception:
+                pass
+    try:
+        if e.hasPythonTag("Entity"):
+            e.clearPythonTag("Entity")
+    except Exception:
+        pass
+    inst = getattr(e.__class__, "instances", None)
+    if isinstance(inst, list):
+        try:
+            inst.remove(e)
+        except ValueError:
+            pass
+
+
+def install_tree_destroy():
+    import importlib
+    # ursina/__init__ затеняет подмодуль функцией destroy — берём сам модуль
+    UD = sys.modules.get("ursina.destroy") or importlib.import_module("ursina.destroy")
+    from ursina import scene
+    if getattr(UD, "_bg3_tree", False):
+        return
+    orig = UD._destroy
+
+    def _destroy_tree(entity, force_destroy=False):
+        try:
+            if entity.eternal and not force_destroy:
+                return
+        except Exception:
+            return
+        subs = []
+        try:
+            found = entity.findAllMatches("**")
+            for i in range(found.getNumPaths()):
+                n = found.getPath(i)
+                if n.hasPythonTag("Entity"):
+                    sub = n.getPythonTag("Entity")
+                    if sub is not None and sub is not entity:
+                        subs.append(sub)
+        except Exception:
+            subs = []
+        if subs:
+            marked = scene._entities_marked_for_removal
+            for sub in subs:
+                try:
+                    if sub.eternal and not force_destroy:
+                        continue
+                except Exception:
+                    pass
+                _cleanup_entity(sub, scene)
+                for lc in list(getattr(sub, "loose_children", None) or ()):
+                    try:
+                        _destroy_tree(lc, force_destroy)
+                    except Exception:
+                        pass
+                tip = getattr(sub, "tooltip", None)
+                if tip is not None:
+                    try:
+                        _destroy_tree(tip, force_destroy)
+                    except Exception:
+                        pass
+                marked.append(sub)
+        orig(entity, force_destroy)
+
+    UD._destroy = _destroy_tree
+    UD._bg3_tree = True
+
+
+# ── масштаб рендера ───────────────────────────────────────────────────────
+class RenderScaler:
+    """
+    3D-сцена рисуется в буфер меньшего разрешения (50–99% от окна) и
+    растягивается на экран; интерфейс остаётся в полном разрешении.
+    На слабых видеокартах это главный рычаг: 70% = вдвое меньше пикселей.
+    """
+
+    def __init__(self):
+        self.scale = 1.0
+        self.buf = None
+        self.tex = None
+        self.card = None
+        self.dr = None
+
+    def active(self):
+        return self.buf is not None
+
+    def apply(self, scale):
+        try:
+            scale = float(scale)
+        except (TypeError, ValueError):
+            scale = 1.0
+        scale = max(0.5, min(1.0, scale))
+        self.scale = scale
+        if scale >= 0.995:
+            self._disable()
+            return
+        if self.buf is None:
+            if not self._enable():
+                self._disable()
+                return
+        self.resize()
+
+    def _size(self):
+        w, h = current_size()
+        return max(64, int(w * self.scale)), max(64, int(h * self.scale))
+
+    def _enable(self):
+        from panda3d.core import (FrameBufferProperties, GraphicsPipe, GraphicsOutput, Texture,
+                                  SamplerState)
+        from ursina import Entity
+        b = application.base
+        win = _win()
+        if b is None or win is None:
+            return False
+        bw, bh = self._size()
+        fbp = FrameBufferProperties()
+        fbp.setRgbColor(True)
+        fbp.setRgbaBits(8, 8, 8, 0)
+        fbp.setDepthBits(24)
+        props = WindowProperties.size(bw, bh)
+        flags = GraphicsPipe.BF_refuse_window | GraphicsPipe.BF_resizeable
+        try:
+            buf = b.graphicsEngine.makeOutput(b.pipe, "bg3_scene", -10, fbp, props, flags, win.getGsg(), win)
+        except Exception:
+            buf = None
+        if buf is None:
+            return False
+        tex = Texture("bg3_scene_tex")
+        tex.setMinfilter(SamplerState.FT_linear)
+        tex.setMagfilter(SamplerState.FT_linear)
+        tex.setWrapU(SamplerState.WM_clamp)
+        tex.setWrapV(SamplerState.WM_clamp)
+        buf.addRenderTexture(tex, GraphicsOutput.RTM_bind_or_copy)
+        buf.setClearColorActive(True)
+        buf.setClearColor(win.getClearColor())
+        buf.setClearDepthActive(True)
+        dr = buf.makeDisplayRegion()
+        dr.setCamera(b.cam)
+        self.buf, self.tex, self.dr = buf, tex, dr
+        try:
+            camera.display_region.setActive(False)
+        except Exception:
+            pass
+        card = Entity(parent=camera.ui, model="quad", z=900, eternal=True, add_to_scene_entities=False)
+        card.setTexture(tex, 10)
+        card.setBin("background", -100)
+        card.setDepthTest(False)
+        card.setDepthWrite(False)
+        card.setLightOff(10)
+        self.card = card
+        return True
+
+    def resize(self):
+        if self.buf is None:
+            return
+        bw, bh = self._size()
+        try:
+            if self.buf.getXSize() != bw or self.buf.getYSize() != bh:
+                self.buf.setSize(bw, bh)
+        except Exception:
+            pass
+        try:
+            self.buf.setClearColor(_win().getClearColor())
+        except Exception:
+            pass
+        from panda3d.core import TextureStage
+        if self.card is not None:
+            self.card.scale = (window.aspect_ratio, 1, 1)
+            try:
+                sx, sy = self.tex.getTexScale()
+                if sx > 0 and sy > 0 and (sx < 0.999 or sy < 0.999):
+                    self.card.setTexScale(TextureStage.getDefault(), sx, sy)
+            except Exception:
+                pass
+
+    def _disable(self):
+        try:
+            camera.display_region.setActive(True)
+        except Exception:
+            pass
+        if self.card is not None:
+            try:
+                self.card.removeNode()
+            except Exception:
+                pass
+            self.card = None
+        if self.buf is not None:
+            try:
+                self.buf.clearRenderTextures()
+                application.base.graphicsEngine.removeWindow(self.buf)
+            except Exception:
+                pass
+        self.buf = self.tex = self.dr = None
+
+
+RENDER_SCALER = RenderScaler()

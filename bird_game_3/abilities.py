@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — abilities.py
+BIRD GAME 3 v3.10 — abilities.py
 Реализация всех 33 типов способностей (по kind из data.ABILITIES) и шести
 навыков классов. Таймеры — через battle.schedule().
 """
@@ -101,16 +101,20 @@ def teleport_target(battle, bird, dist, direction=None):
     c = bird.center()
     best = Vec3(c.x, c.y, c.z)
     steps = int(dist / 0.5)
+    r = bird.r
     for i in range(1, steps + 1):
         p = c + d * (i * 0.5)
-        if w.point_blocked(p.x, p.y, p.z) or w.point_blocked(p.x, p.y + bird.r, p.z):
+        ahead = p + d * r          # смотрим на радиус вперёд — не «влипаем» в стену
+        if (w.point_blocked(p.x, p.y, p.z) or w.point_blocked(p.x, p.y + r, p.z)
+                or w.point_blocked(ahead.x, ahead.y, ahead.z)):
             break
         best = p
-    best.y -= bird.r + 0.15 * bird.size
+    best.y -= r + 0.15 * bird.size
     fy = w.surface_y(best.x, best.z, below=best.y + 0.6)
     if best.y < fy:
         best.y = fy
     x, y, z = w.clamp_bounds(best.x, best.y, best.z)
+    x, y, z = w.free_spot(x, y, z, r)
     return Vec3(x, y, z)
 
 
@@ -181,7 +185,7 @@ def _melee(battle, bird, ab_type, ab):
     if ab.get("breaks"):
         battle.melee_breakables(bird, origin, d, rng + 0.6, ab["arc"] + 20, dmg)
     battle.sfx_at(ab.get("sfx", "peck"), origin, 0.8)
-    bird.model.head.rotation_x = 30
+    bird.model.jab()
     return True
 
 
@@ -199,7 +203,7 @@ def _combo(battle, bird, ab_type, ab):
             battle.sfx_at("hit", t.center(), 0.7, pitch=1.0 + k * 0.08)
         battle.melee_breakables(bird, origin, d, ab["range"] + 0.6, ab["arc"] + 20, _dmg(bird, ab_type))
         battle.sfx_at("peck", origin, 0.7, pitch=1.0 + k * 0.1)
-        bird.model.head.rotation_x = 30
+        bird.model.jab()
 
     for k in range(ab["hits"]):
         battle.schedule(k * ab["interval"], lambda k=k: hit(k))
@@ -352,7 +356,13 @@ def _leap(battle, bird, ab_type, ab):
         battle.fx.trail(b.center(), ab["color"], 0.2, 0.3)
 
     def finish(b):
-        b.pos = Vec3(target.x, max(target.y, battle.world.surface_y(target.x, target.z, below=target.y + 1)), target.z)
+        # приземляемся там, куда реально долетели (стены по пути больше не пропускают)
+        w = battle.world
+        x, z = b.pos.x, b.pos.z
+        y = max(b.pos.y, w.surface_y(x, z, below=b.pos.y + 1.0))
+        if abs(x - target.x) < 1.0 and abs(z - target.z) < 1.0:
+            y = max(target.y, w.surface_y(x, z, below=target.y + 1.0))
+        b.pos = Vec3(*w.free_spot(x, y, z, b.r))
         aoe_hit(battle, b, b.pos + Vec3(0, 0.6, 0), _rad(b, ab_type), _dmg(b, ab_type), ab["color"], ab_type, None,
                 ab.get("knock", 10.0))
         battle.fx.shards(b.pos + Vec3(0, 0.3, 0), "#a8a29e", 16, 0.35)

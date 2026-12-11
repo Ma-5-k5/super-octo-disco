@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — audio.py
+BIRD GAME 3 v3.10 — audio.py
 Весь звук синтезируется numpy-ом и при первом запуске пишется в .wav в папку audio/
-(дальше — из кэша). Проигрывание — через ursina.Audio.
+(дальше — из кэша). Проигрывание — напрямую через Panda3D, с пулами голосов.
 
 Музыка:
   • menu    — энергичный фонк: соло 808 во вступлении, новый слой каждые 6 тактов
   • shop    — кантри-ферма
-  • battle0..3 — 4 боевых трека: свой темп, тональность, ритм и доп. инструмент
+  • battle0..9 — 10 боевых треков в разных жанрах: фонк-фанк, транс, трэп, драм-н-бейс,
+      хардстайл, рок, дабстеп, синтвейв, чиптюн, фолк-панк. Два последних трека
+      в следующем бою не повторяются.
       слои: core → slap → cowbell → pads → extra → counter (+ climax)
+  • hatch_1..6 — джинглы вылупления: чем реже птица, тем длиннее и мощнее
 SFX: клик, взмах, клев, попадание, рывок, выстрел, нова, ульта, гипер, урон, монета,
      лечение, убийство, смерть, зона, предупреждение, трещина, разрушение, звезда,
      уровень, эволюция, фанфары, победа, поражение, сердцебиение и др.
@@ -28,7 +31,7 @@ import data as D
 
 GAME_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIO_DIR = os.path.join(GAME_DIR, "audio")
-AUDIO_VERSION = 5
+AUDIO_VERSION = 6
 SR = 22050
 TAU = 2.0 * math.pi
 
@@ -527,7 +530,7 @@ def pat(s):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  БОЕВЫЕ ТРЕКИ (4)
+#  БОЕВЫЕ ТРЕКИ (10)
 # ═══════════════════════════════════════════════════════════════════════════
 
 BATTLE_TRACKS = [
@@ -595,7 +598,64 @@ BATTLE_TRACKS = [
                     (32, 2, 12), (34, 2, 14), (36, 4, 13), (40, 4, 11), (44, 4, 9),
                     (48, 8, 11), (56, 8, 12)],
     },
+    # ── v3.10: новые жанры (поле style), хук — по тактам, контр-мелодия — на 4 такта
+    {
+        "name": "Хардкор над гнездом", "genre": "хардстайл", "style": "hardstyle",
+        "bpm": 150, "root": 41, "scale": "minor", "prog": [0, 0, 5, 5, 3, 3, 4, 4],
+        "kick":  "x...x...x...x...", "snare": "....x.......x...", "hat": "..x...x...x...x.",
+        "hook": [(0, 3, 4), (3, 3, 2), (6, 2, 0), (8, 6, 2), (14, 2, 4)],
+        "counter": [(0, 4, 7), (4, 4, 9), (8, 8, 11), (16, 4, 9), (20, 4, 7), (24, 8, 6),
+                    (32, 4, 7), (36, 4, 9), (40, 8, 12), (48, 4, 11), (52, 4, 9), (56, 8, 7)],
+    },
+    {
+        "name": "Гитарный налёт", "genre": "рок", "style": "rock",
+        "bpm": 172, "root": 40, "scale": "minor", "prog": [0, 0, 5, 5, 3, 3, 6, 6],
+        "kick":  "x.....x.x.......", "snare": "....x.......x...", "hat": "x.x.x.x.x.x.x.x.",
+        "cow":   [(0, 0), (2, 0), (3, 2), (6, 4), (8, 0), (10, 3), (12, 2), (14, 1)],
+        "hook": [(0, 6, 0), (8, 4, 3), (12, 4, 4)],
+        "counter": [(0, 2, 7), (2, 2, 9), (4, 4, 11), (8, 2, 12), (10, 2, 11), (12, 4, 9),
+                    (16, 6, 7), (22, 2, 9), (24, 8, 11),
+                    (32, 2, 12), (34, 2, 14), (36, 4, 12), (40, 4, 11), (44, 4, 9), (48, 8, 11), (56, 8, 7)],
+    },
+    {
+        "name": "Голубиный дабстеп", "genre": "дабстеп", "style": "dubstep",
+        "bpm": 140, "root": 38, "scale": "phrygian", "prog": [0, 0, 1, 1, 0, 0, 6, 6],
+        "kick":  "x.........x.....", "snare": "........x.......", "hat": "x...x...x...x.o.",
+        "cow":   [(0, 7), (3, 8), (6, 7), (10, 4), (12, 7)],
+        "hook": [(0, 2, 0), (4, 2, 1), (8, 2, 0), (12, 4, 3)],
+        "counter": [(0, 6, 7), (6, 2, 8), (8, 8, 7), (16, 4, 4), (20, 4, 5), (24, 8, 4),
+                    (32, 6, 7), (38, 2, 8), (40, 8, 10), (48, 4, 8), (52, 4, 7), (56, 8, 4)],
+    },
+    {
+        "name": "Закат над Магистральском", "genre": "синтвейв", "style": "synthwave",
+        "bpm": 108, "root": 45, "scale": "minor", "prog": [0, 0, 5, 5, 3, 3, 6, 6],
+        "kick":  "x...x...x...x...", "snare": "....x.......x...", "hat": "x.xxx.xxx.xxx.xx",
+        "hook": [(0, 8, 4), (8, 4, 2), (12, 4, 3)],
+        "counter": [(0, 3, 9), (3, 3, 11), (6, 2, 12), (8, 8, 11), (16, 3, 9), (19, 3, 7),
+                    (22, 2, 6), (24, 8, 7),
+                    (32, 3, 9), (35, 3, 11), (38, 2, 12), (40, 8, 14), (48, 4, 12), (52, 4, 11), (56, 8, 9)],
+    },
+    {
+        "name": "8-битная потасовка", "genre": "чиптюн", "style": "chip",
+        "bpm": 160, "root": 48, "scale": "major", "prog": [0, 0, 5, 5, 3, 3, 4, 4],
+        "kick":  "x.....x...x.....", "snare": "....x.......x...", "hat": "x.x.x.x.x.x.x.x.",
+        "hook": [(0, 2, 4), (2, 2, 4), (4, 2, 5), (6, 2, 7), (8, 4, 7), (12, 2, 5), (14, 2, 4)],
+        "counter": [(0, 4, 2), (4, 4, 4), (8, 8, 5), (16, 4, 4), (20, 4, 2), (24, 8, 0),
+                    (32, 4, 2), (36, 4, 4), (40, 8, 7), (48, 4, 5), (52, 4, 4), (56, 8, 2)],
+    },
+    {
+        "name": "Балалаечный погром", "genre": "фолк-панк", "style": "folk",
+        "bpm": 176, "root": 45, "scale": "harm", "prog": [0, 0, 3, 3, 4, 4, 0, 0],
+        "kick":  "x...x...x...x...", "snare": "..x...x...x...x.", "hat": "x...x...x...x...",
+        "cow":   [(0, 7), (2, 9), (4, 11), (6, 9), (8, 7), (10, 6), (12, 4), (14, 6)],
+        "hook": [(0, 2, 4), (2, 2, 3), (4, 2, 2), (6, 2, 1), (8, 6, 0), (14, 2, 1)],
+        "counter": [(0, 2, 7), (2, 2, 8), (4, 4, 9), (8, 2, 11), (10, 2, 9), (12, 4, 8),
+                    (16, 8, 7), (24, 4, 6), (28, 4, 4),
+                    (32, 2, 7), (34, 2, 8), (36, 4, 9), (40, 4, 11), (44, 4, 12), (48, 8, 11), (56, 8, 7)],
+    },
 ]
+for _i, _g in enumerate(("фонк-фанк", "транс", "трэп", "драм-н-бейс")):
+    BATTLE_TRACKS[_i].setdefault("genre", _g)
 
 BATTLE_LAYERS = ["core", "slap", "cowbell", "pads", "extra", "counter", "climax"]
 BATTLE_PEAKS = {"core": 0.55, "slap": 0.36, "cowbell": 0.24, "pads": 0.24,
@@ -607,6 +667,8 @@ BATTLE_THRESHOLDS = {"core": -1.0, "slap": 0.12, "cowbell": 0.28, "pads": 0.42,
 def compose_battle(idx):
     """Вернуть {слой: np.array} для боевого трека idx и длину лупа (сек)."""
     tr = BATTLE_TRACKS[idx]
+    if tr.get("style"):
+        return compose_battle_style(tr, idx)
     bpm, root, scale = tr["bpm"], tr["root"], tr["scale"]
     beat = 60.0 / bpm
     st = beat / 4.0
@@ -719,6 +781,308 @@ def compose_battle(idx):
     L["extra"].buf = reverb(L["extra"].buf, 0.3, 0.2)
     L["pads"].buf = reverb(L["pads"].buf, 0.5, 0.3)
     return {name: L[name].out(BATTLE_PEAKS[name]) for name in BATTLE_LAYERS}, length
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  v3.10: ИНСТРУМЕНТЫ НОВЫХ ЖАНРОВ
+# ═══════════════════════════════════════════════════════════════════════════
+
+def kick_hard(f0=210.0):
+    """Хардстайл-бочка: длинный хвост с питч-дропом и перегрузом."""
+    n = ns(0.5)
+    t = tarr(n)
+    f = 52 + (f0 - 52) * np.exp(-t * 22.0)
+    y = np.sin(phase_of(f, n)) * np.exp(-t / 0.3)
+    y = drive(y * 2.2, 3.5)
+    y = fft_filter(y, hi=4200)
+    c = fft_filter(noise(n), lo=2000) * np.exp(-t / 0.003) * 0.5
+    return norm(y + c, 1.0)
+
+
+def snare_gated(tone=180.0):
+    """Гейтованный «восьмидесятный» малый: длинный шум, резко обрезанный."""
+    n = ns(0.36)
+    t = tarr(n)
+    body = np.sin(TAU * tone * t) * np.exp(-t / 0.06)
+    nz = fft_filter(noise(n), lo=900, hi=7500) * 0.9
+    gate = np.where(t < 0.26, 1.0, np.clip(1 - (t - 0.26) / 0.03, 0, 1))
+    y = (body * 0.6 + nz) * gate * (0.55 + 0.45 * np.exp(-t / 0.08))
+    return reverb(y, 0.5, 0.35)
+
+
+def _crush(y, bits=4):
+    q = float(2 ** (bits - 1))
+    return np.round(y * q) / q
+
+
+def pulse(f, dur, duty=0.25, vib=0.0):
+    """Импульсная волна «как у старых консолей»."""
+    n = ns(dur + 0.02)
+    fr = vibrato_freq(f, n, 6.0, vib, 0.1) if vib else f
+    ph = (phase_of(fr, n) / TAU) % 1.0
+    y = np.where(ph < duty, 1.0, -1.0)
+    y = fft_filter(y, hi=9000)
+    return _crush(y * env_adsr(n, 0.002, 0.05, 0.85, 0.02, gate=dur), 5)
+
+
+def chip_tri(f, dur):
+    n = ns(dur + 0.01)
+    y = _crush(tri(f, n), 4)
+    return y * env_adsr(n, 0.001, 0.02, 0.9, 0.01, gate=dur)
+
+
+def chip_kick():
+    n = ns(0.16)
+    t = tarr(n)
+    f = 60 + 300 * np.exp(-t * 40)
+    return _crush(tri(f, n) * np.exp(-t / 0.07), 4)
+
+
+def chip_noise(dur=0.12, hi=True):
+    n = ns(dur)
+    t = tarr(n)
+    step = 3 if hi else 9
+    nz = np.repeat(noise(n // step + 1), step)[:n]
+    return _crush(nz * np.exp(-t / (dur * 0.35)), 3)
+
+
+def wobble(f, dur, rate):
+    """Дабстеп-«воблер»: пила+квадрат через фильтр, который качает LFO."""
+    n = ns(dur + 0.04)
+    t = tarr(n)
+    y = saw_bl(f, n, 30) * 0.6 + square_bl(f * 1.005, n, 18) * 0.4 + np.sin(phase_of(f / 2, n)) * 0.5
+    lfo = 0.5 - 0.5 * np.cos(TAU * rate * t)
+    y = sweep_filter(y, lfo ** 1.5, 220.0, 3800.0)
+    return drive(y * env_adsr(n, 0.005, 0.05, 0.9, 0.04, gate=dur), 2.4)
+
+
+def power_chord(f, dur, mute=False):
+    """Перегруженный «пауэр-аккорд» (тоника + квинта + октава)."""
+    n = ns(dur + (0.05 if mute else 0.25))
+    t = tarr(n)
+    y = saw_bl(f, n, 24) + saw_bl(f * 1.4983, n, 20) * 0.8 + saw_bl(f * 2.003, n, 16) * 0.5
+    y = drive(y * 1.4, 4.0)
+    if mute:
+        y = fft_filter(y, lo=80, hi=1400) * np.exp(-t / 0.07)
+    else:
+        y = fft_filter(y, lo=80, hi=3200) * env_adsr(n, 0.004, 0.3, 0.75, 0.2, gate=dur)
+    return y
+
+
+def gtr_lead(f, dur):
+    n = ns(dur + 0.15)
+    t = tarr(n)
+    fr = vibrato_freq(f, n, 5.8, 0.35, 0.18) * (1 + 0.01 * np.exp(-t * 40))
+    y = saw_bl(fr, n, 26) + square_bl(fr * 2, n, 10) * 0.2
+    y = drive(y * 1.2, 5.0)
+    return fft_filter(y, lo=200, hi=3600) * env_adsr(n, 0.006, 0.15, 0.85, 0.12, gate=dur)
+
+
+def accordion(f, dur):
+    n = ns(dur + 0.08)
+    t = tarr(n)
+    y = np.zeros(n)
+    for det in (-0.08, 0.08):
+        fr = f * 2 ** (det / 12)
+        ph = phase_of(fr, n)
+        y += square_bl(fr, n, 12, ph) * 0.5 + saw_bl(fr * 2, n, 10, ph * 2) * 0.25
+    y = fft_filter(y, lo=180, hi=3200) * (1 + 0.12 * np.sin(TAU * 5.5 * t))
+    return y * env_adsr(n, 0.03, 0.08, 0.85, 0.06, gate=dur) * 0.5
+
+
+def balalaika(f, dur, rate=14.0):
+    """Тремоло щипками — как балалайка."""
+    n = ns(dur + 0.3)
+    out = np.zeros(n)
+    k = max(1, int(dur * rate))
+    for i in range(k):
+        s = pluck(f, 0.1, bright=1.3, decay=0.18) * (0.75 + 0.25 * (i % 2))
+        i0 = ns(i / rate)
+        m = min(len(s), n - i0)
+        if m > 0:
+            out[i0:i0 + m] += s[:m]
+    return out
+
+
+def offbass(f, dur):
+    """Хардстайл/транс-бас на офф-битах."""
+    n = ns(dur + 0.03)
+    t = tarr(n)
+    y = saw_bl(f, n, 26) + saw_bl(f * 1.007, n, 26)
+    y = sweep_filter(y, np.exp(-t / 0.06), 300.0, 2600.0)
+    return drive(y * env_adsr(n, 0.003, 0.08, 0.6, 0.03, gate=dur), 1.8)
+
+
+def octbass(f, dur):
+    """Синтвейв-бас: пила с мягким фильтром."""
+    n = ns(dur + 0.03)
+    t = tarr(n)
+    y = saw_bl(f, n, 24) * 0.8 + square_bl(f, n, 12) * 0.3
+    y = sweep_filter(y, np.exp(-t / 0.12), 260.0, 1800.0)
+    return y * env_adsr(n, 0.004, 0.1, 0.7, 0.04, gate=dur)
+
+
+def tuba(f, dur):
+    n = ns(dur + 0.05)
+    t = tarr(n)
+    y = np.sin(phase_of(f, n)) + 0.5 * np.sin(phase_of(f * 2, n)) + 0.25 * saw_bl(f, n, 6)
+    return drive(y * env_adsr(n, 0.02, 0.1, 0.7, 0.05, gate=dur) * (1 - 0.3 * np.exp(-t / 0.05)), 1.3)
+
+
+def compose_battle_style(tr, idx):
+    """Новые жанры: хардстайл, рок, дабстеп, синтвейв, чиптюн, фолк-панк. Те же слои, что у классики."""
+    style = tr["style"]
+    bpm, root, scale = tr["bpm"], tr["root"], tr["scale"]
+    beat = 60.0 / bpm
+    st = beat / 4.0
+    bars = 8
+    length = bars * 4 * beat
+    L = {name: Loop(length) for name in BATTLE_LAYERS}
+    # ── ударные набора
+    if style == "chip":
+        K, S, H, OH = chip_kick(), chip_noise(0.14, False), chip_noise(0.04, True), chip_noise(0.14, True)
+        CR = chip_noise(0.6, True)
+    else:
+        K = kick_hard() if style == "hardstyle" else kick(f0=140 if style == "dubstep" else 160,
+                                                          decay=0.32 if style == "dubstep" else 0.24)
+        S = snare_gated() if style == "synthwave" else snare(tone=185, decay=0.16 if style == "rock" else 0.13)
+        H, OH, CR = hat(), hat(open_=True), crash()
+    CL = clap()
+    chord_cache = {}
+
+    def nh(m):
+        return midi_hz(m)
+
+    for bar in range(bars):
+        b0 = bar * 4 * beat
+        deg = tr["prog"][bar]
+        croot = sn(root, scale, deg)
+        ch = chord(root, scale, deg, 3, octave=1)
+        # ── core
+        for i, _ in pat(tr["kick"]):
+            L["core"].add(K, b0 + i * st, 1.0 if style != "hardstyle" else 0.9)
+        for i, _ in pat(tr["snare"]):
+            L["core"].add(S, b0 + i * st, 0.85)
+            if style in ("hardstyle", "dubstep"):
+                L["core"].add(CL, b0 + i * st, 0.6)
+        for i, c in pat(tr["hat"]):
+            L["core"].add(OH if c == "o" else H, b0 + i * st, 0.3 if i % 4 else 0.42)
+        if style in ("rock", "synthwave", "folk") and bar % 4 == 0:
+            L["core"].add(CR, b0, 0.55)
+        if style not in ("hardstyle", "chip"):
+            for i, _ in pat(tr["kick"]):
+                L["core"].add(subbass(nh(croot - 12), st * 2.5), b0 + i * st, 0.45)
+        # ── «slap»: бас жанра
+        if style == "hardstyle":
+            for i in (2, 6, 10, 14):
+                L["slap"].add(offbass(nh(croot - 12), st * 1.6), b0 + i * st, 1.0)
+        elif style == "rock":
+            for i, _ in pat("xx.xxx.xxx.xxx.x"):
+                L["slap"].add(power_chord(nh(croot - 12), st * 0.9, mute=True), b0 + i * st, 0.9)
+        elif style == "dubstep":
+            rates = (2.0 / beat, 3.0 / beat, 1.0 / beat, 4.0 / beat)
+            for j, (i, ln) in enumerate(((0, 6), (6, 2), (8, 4), (12, 4))):
+                L["slap"].add(wobble(nh(croot - 12), ln * st * 0.98, rates[(j + bar) % 4]), b0 + i * st, 1.0)
+        elif style == "synthwave":
+            for j in range(8):
+                L["slap"].add(octbass(nh(croot - 12 + (12 if j % 2 else 0)), st * 1.7), b0 + j * 2 * st, 1.0)
+        elif style == "chip":
+            for j in range(8):
+                m = croot - 12 + (7 if j % 4 == 2 else 0) + (12 if j % 4 == 3 else 0)
+                L["slap"].add(chip_tri(nh(m), st * 1.8), b0 + j * 2 * st, 1.0)
+        else:  # folk: «умпа» туба
+            for j in range(4):
+                m = croot - 12 + (7 if j % 2 else 0)
+                L["slap"].add(tuba(nh(m), beat * 0.45), b0 + j * beat, 1.0)
+        # ── «cowbell»: ритм-рифф жанра
+        if style in ("hardstyle", "synthwave"):
+            order = [0, 1, 2, 1, 2, 0, 1, 2] if style == "synthwave" else [0, 2, 1, 2]
+            for j in range(16):
+                m = ch[order[j % len(order)]] + (12 if style == "synthwave" else 24)
+                snd = pluck(nh(m), st, bright=1.3, decay=0.25) if style == "synthwave" else supersaw(nh(m), st * 0.5)
+                L["cowbell"].add(snd, b0 + j * st, 0.6 if style == "synthwave" else 0.35)
+        elif style == "chip":
+            for j in range(32):
+                m = ch[j % 3] + 24
+                L["cowbell"].add(pulse(nh(m), st * 0.45, 0.125), b0 + j * st * 0.5, 0.45)
+        elif style == "folk":
+            for i, d in tr["cow"]:
+                L["cowbell"].add(balalaika(nh(sn(root, scale, deg + d) + 12), st * 1.9), b0 + i * st, 0.55)
+        else:
+            for i, d in tr["cow"]:
+                m = sn(root, scale, deg + d) + 12
+                snd = gtr_lead(nh(m), st * 1.2) if style == "rock" else bell(nh(m + 12), st, 0.4)
+                L["cowbell"].add(snd, b0 + i * st, 0.45 if style == "rock" else 0.5)
+        # ── pads
+        if style == "folk":
+            for i in (2, 6, 10, 14):
+                for m in ch:
+                    L["pads"].add(accordion(nh(m), st * 1.3), b0 + i * st, 0.45)
+        elif style == "chip":
+            if bar % 2 == 0:
+                for m in ch:
+                    L["pads"].add(pulse(nh(m), 8 * beat - 0.05, 0.5) * 0.35, b0, 0.5)
+        elif style == "rock":
+            if bar % 2 == 0:
+                for m in ch:
+                    L["pads"].add(organ(nh(m), 8 * beat - 0.1), b0, 0.35)
+        elif bar % 2 == 0:
+            for m in chord(root, scale, deg, 4, octave=1):
+                L["pads"].add(pad(nh(m), 8 * beat - 0.1, bright=2400 if style == "synthwave" else 1400), b0, 0.5)
+        # ── extra: главный хук
+        for i, ln, d in tr["hook"]:
+            m = sn(root, scale, deg + d) + 24
+            dur = ln * st * 0.92
+            if style == "hardstyle":
+                snd = supersaw(nh(m), dur, bright=7000)
+            elif style == "rock":
+                snd = power_chord(nh(m - 24), dur)
+            elif style == "dubstep":
+                snd = vox(nh(m - 12), dur, vowel=(i // 4) % 3)
+            elif style == "synthwave":
+                snd = brass(nh(m - 12), dur)
+            elif style == "chip":
+                snd = pulse(nh(m), dur, 0.25, vib=0.25)
+            else:
+                snd = fiddle(nh(m), dur)
+            L["extra"].add(snd, b0 + i * st, 0.5)
+        # ── climax
+        if bar % 4 == 0:
+            L["climax"].add(CR, b0, 0.8)
+        for j in range(0, 16, 2):
+            L["climax"].add(K, b0 + j * st, 0.3)
+        if bar == bars - 1:
+            for j in range(16):
+                L["climax"].add(S, b0 + j * st, 0.2 + 0.5 * j / 15)
+            L["climax"].add(riser(4 * beat), b0, 0.5)
+    # ── counter: контр-мелодия на 4 такта, дважды
+    for rep in range(2):
+        r0 = rep * 16 * beat
+        for i, ln, d in tr["counter"]:
+            m = sn(root, scale, d) + 12 + (12 if (rep == 1 and i >= 48) else 0)
+            dur = ln * st * 0.95
+            if style == "rock":
+                snd = gtr_lead(midi_hz(m + 12), dur)
+            elif style == "chip":
+                snd = pulse(midi_hz(m + 12), dur, 0.5, vib=0.2)
+            elif style == "folk":
+                snd = accordion(midi_hz(m + 12), dur)
+            elif style == "hardstyle":
+                snd = supersaw(midi_hz(m + 12), dur, bright=6000)
+            else:
+                snd = lead_sq(midi_hz(m + 12), dur)
+            L["counter"].add(snd, r0 + i * st, 0.55)
+    if style in ("synthwave", "dubstep", "hardstyle"):
+        L["counter"].buf = delay_fx(L["counter"].buf, beat * 0.75, 0.35, 0.3)
+        L["cowbell"].buf = delay_fx(L["cowbell"].buf, beat * 0.5, 0.3, 0.2)
+    if style != "chip":
+        L["extra"].buf = reverb(L["extra"].buf, 0.35, 0.22)
+        L["pads"].buf = reverb(L["pads"].buf, 0.5, 0.3)
+    del chord_cache
+    # у импульсных волн чиптюна громкость «плотнее» — ужимаем, чтобы микс был ровным
+    trim = {"core": 1.0, "slap": 0.7, "climax": 1.0} if style == "chip" else {}
+    return {name: L[name].out(BATTLE_PEAKS[name] * trim.get(name, 0.5 if style == "chip" else 1.0))
+            for name in BATTLE_LAYERS}, length
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -936,6 +1300,74 @@ def _bird_cry(f=1800.0, dur=0.22, down=True):
     return fft_filter(y, lo=500, hi=4500) * env_adsr(n, 0.01, 0.05, 0.8, dur * 0.4)
 
 
+def hatch_jingle(r):
+    """Музыка вылупления: чем реже птица (1…6), тем длиннее и мощнее."""
+    r = int(max(1, min(6, r)))
+    if r == 1:
+        y = _arp([72, 76, 79], 0.09, lambda f, d: pluck(f, d, 1.1, 0.4))
+        return mix(y, np.concatenate([np.zeros(ns(0.27)), bell(midi_hz(84), 0.3, 0.5) * 0.4]))
+    if r == 2:
+        y = _arp([67, 72, 76, 79], 0.08, lambda f, d: pluck(f, d, 1.2, 0.45))
+        tail = mix(*[bell(midi_hz(m), 0.4, 0.7) * 0.35 for m in (79, 84, 88)])
+        return mix(y, np.concatenate([np.zeros(ns(0.32)), tail]))
+    if r == 3:
+        up = _arp([60, 64, 67, 72, 76, 79, 84, 88], 0.06, lambda f, d: pluck(f, d, 1.3, 0.5), gain_decay=0.98)
+        n = ns(1.6)
+        t = tarr(n)
+        shimmer = fft_filter(noise(n), lo=5000, hi=11000) * np.exp(-t / 0.6) * 0.12
+        chord_ = mix(*[bell(midi_hz(m), 0.8, 1.0) * 0.3 for m in (84, 88, 91)])
+        return mix(up, shimmer, np.concatenate([np.zeros(ns(0.48)), chord_]))
+    beat = 0.16 if r < 6 else 0.18
+    parts = []
+
+    def at(snd, tt, g=1.0):
+        parts.append(np.concatenate([np.zeros(ns(tt)), snd * g]))
+
+    if r == 4:
+        # эпическая: «та-та-таам» медью и литавры
+        for i, m in enumerate((67, 67, 67)):
+            at(brass(midi_hz(m), beat * 0.6), i * beat * 0.66, 0.7)
+        at(mix(*[brass(midi_hz(m), beat * 5) for m in (72, 76, 79)]), beat * 2, 0.6)
+        at(tom(90, 0.5), 0.0, 0.6)
+        at(tom(70, 0.6), beat * 2, 0.9)
+        at(crash(1.4), beat * 2, 0.5)
+        at(mix(*[bell(midi_hz(m), 0.6, 0.9) for m in (84, 88, 91, 96)]) * 0.25, beat * 2.5)
+        return mix(*parts)
+    if r == 5:
+        # легендарная: оркестровый удар, восходящая медь, хор и колокольчики
+        hit = mix(*[strings(midi_hz(m), 0.5, attack=0.01, release=0.3) for m in (48, 55, 60, 64, 67)])
+        at(hit, 0.0, 0.8)
+        at(kick(f0=120, decay=0.5), 0.0, 0.9)
+        at(crash(1.8), 0.0, 0.6)
+        for i, m in enumerate((67, 69, 71, 72)):
+            at(brass(midi_hz(m), beat * 0.9), 0.35 + i * beat, 0.6)
+        at(mix(*[brass(midi_hz(m), 1.6) for m in (72, 76, 79, 84)]), 0.35 + 4 * beat, 0.55)
+        at(mix(*[vox(midi_hz(m), 1.8, vowel=0) for m in (60, 64, 67, 72)]), 0.35 + 4 * beat, 0.45)
+        at(_arp([84, 88, 91, 96, 100], 0.07, lambda f, d: bell(f, d, 0.6)) * 0.4, 0.35 + 4 * beat)
+        at(crash(2.0), 0.35 + 4 * beat, 0.5)
+        return reverb(mix(*parts), 0.45, 0.25)
+    # мифическая: гул, нарастающий хор, литаврная дробь, медь из минора в мажор, каскад колоколов
+    n = ns(1.4)
+    t = tarr(n)
+    boom = drive(np.sin(phase_of(glide_freq(70, 32, n, 1.2), n)) * np.exp(-t / 0.7), 2.0)
+    at(boom, 0.0, 0.9)
+    swell = mix(*[vox(midi_hz(m), 1.4, vowel=1) for m in (45, 52, 57, 60)])
+    at(swell * np.linspace(0.15, 1.0, len(swell)), 0.1, 0.45)
+    for j in range(14):
+        at(tom(80 + j * 2, 0.25), 0.2 + j * 0.07, 0.25 + j * 0.04)
+    at(riser(1.2), 0.1, 0.35)
+    for i, m in enumerate((57, 60, 64)):
+        at(brass(midi_hz(m), beat * 0.9), 1.25 + i * beat, 0.6)
+    t2 = 1.25 + 3 * beat
+    at(mix(*[brass(midi_hz(m), 2.2) for m in (57, 61, 64, 69)]), t2, 0.6)
+    at(mix(*[strings(midi_hz(m), 2.2, attack=0.05, release=0.6) for m in (45, 57, 61, 64, 69, 73)]), t2, 0.55)
+    at(mix(*[vox(midi_hz(m), 2.4, vowel=0) for m in (57, 61, 64, 69)]), t2, 0.5)
+    at(kick(f0=110, decay=0.6), t2, 1.0)
+    at(crash(2.4), t2, 0.7)
+    at(_arp([81, 85, 88, 93, 97, 100, 105], 0.06, lambda f, d: bell(f, d, 0.8)) * 0.45, t2 + 0.1)
+    return reverb(mix(*parts), 0.55, 0.3)
+
+
 def sfx_bank():
     """Сгенерировать все SFX. Возвращает {имя: np.array}."""
     S = {}
@@ -1064,6 +1496,8 @@ def sfx_bank():
                     strum([midi_hz(m) for m in (40, 47, 52, 55)], 1.0, 0.03, brass) * 0.4)
     S["countdown"] = square_bl(660.0, ns(0.12), 9) * env_perc(ns(0.12), 0.05) * 0.4
     S["go"] = square_bl(990.0, ns(0.35), 9) * env_adsr(ns(0.35), 0.005, 0.05, 0.8, 0.1) * 0.45
+    for r_ in range(1, 7):
+        S[f"hatch{r_}"] = hatch_jingle(r_)
     for k_ in list(S):
         S[k_] = fade_edges(norm(np.asarray(S[k_], dtype=np.float64), 0.85))
     return S
@@ -1083,7 +1517,7 @@ def write_wav(path, x):
         w.writeframes(pcm.tobytes())
 
 
-MUSIC_TRACKS = ["menu", "shop", "battle0", "battle1", "battle2", "battle3"]
+MUSIC_TRACKS = ["menu", "shop"] + [f"battle{i}" for i in range(len(BATTLE_TRACKS))]
 
 
 def track_layers(track):
@@ -1106,7 +1540,7 @@ SFX_NAMES = ["click", "hover", "flap", "peck", "hit", "dash", "shoot", "nova", "
              "hurt", "coin", "pickup", "heal", "kill", "death", "zone", "warn", "crack", "break",
              "star", "level", "evolve", "fanfare", "victory", "defeat", "heartbeat", "egg_drop",
              "shatter", "error", "whoosh", "toast", "buy", "spawn", "meteor", "zap", "shield",
-             "boss", "countdown", "go"]
+             "boss", "countdown", "go", "hatch1", "hatch2", "hatch3", "hatch4", "hatch5", "hatch6"]
 
 
 def manifest_path():
@@ -1152,8 +1586,9 @@ def generate_all():
                 yield i / total, "Музыка магазина: кантри-ферма…"
                 layers, length = compose_shop()
             else:
-                bi = int(tr[-1])
-                yield i / total, f"Боевой трек {bi + 1}/4: «{BATTLE_TRACKS[bi]['name']}»…"
+                bi = int(tr[6:])
+                yield i / total, (f"Боевой трек {bi + 1}/{len(BATTLE_TRACKS)}: «{BATTLE_TRACKS[bi]['name']}» "
+                                  f"({BATTLE_TRACKS[bi]['genre']})…")
                 layers, length = compose_battle(bi)
             loops[tr] = length
             for lname, arr in layers.items():
@@ -1166,14 +1601,26 @@ def generate_all():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  МЕНЕДЖЕР ЗВУКА (ursina.Audio)
+#  МЕНЕДЖЕР ЗВУКА (Panda3D напрямую, пулы голосов)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class AudioManager:
     """
     play(name) — SFX; play_music(track) — музыка со слоями;
     set_intensity(0..1) / set_climax(bool) — динамика боевых треков.
+
+    v3.10: звук идёт напрямую через Panda3D, без ursina.Audio. Раньше каждый
+    звук создавал сущность сцены, которая из-за флага eternal никогда не
+    удалялась: за минуту боя их набегали тысячи, и игра (и меню) тормозили всё
+    сильнее. Теперь все SFX загружаются один раз в пулы «голосов»: проиграть
+    звук — это выбрать свободный голос и нажать play, без файлов и объектов.
     """
+
+    VOICES = 3
+    VOICES_BUSY = {"hit": 6, "peck": 6, "flap": 6, "hover": 4, "click": 4, "hurt": 5, "shoot": 5,
+                   "dash": 4, "crack": 4, "pickup": 4, "coin": 4,
+                   "hatch1": 1, "hatch2": 1, "hatch3": 1, "hatch4": 1, "hatch5": 1, "hatch6": 1}
+    MAX_CONCURRENT = 28
 
     def __init__(self, settings):
         self.settings = settings
@@ -1191,7 +1638,10 @@ class AudioManager:
         self._heart_t = 0.0
         self.duck = 1.0
         self._duck_t = 0.0
-        self._Audio = None
+        self.mgr = None
+        self.pool = {}          # имя -> [голоса]
+        self._rr = {}           # имя -> индекс следующего голоса
+        self._PLAYING = 2
 
     def load(self):
         try:
@@ -1200,11 +1650,44 @@ class AudioManager:
         except (OSError, ValueError):
             self.loops = {}
         try:
-            from ursina import Audio
-            Audio.volume_multiplier = 1.0
-            self._Audio = Audio
+            from panda3d.core import AudioManager as PandaAudioManager, AudioSound, loadPrcFileData
+            # музыка целиком в памяти: никакого чтения с диска посреди боя
+            loadPrcFileData("", "audio-preload-threshold 67108864")
+            loadPrcFileData("", "audio-cache-limit 256")
+            mgr = PandaAudioManager.createAudioManager()
+            if mgr is None or not mgr.isValid():
+                self.enabled = False
+                return
+            try:
+                mgr.setConcurrentSoundLimit(self.MAX_CONCURRENT + 12)
+            except Exception:
+                pass
+            self.mgr = mgr
+            self._PLAYING = AudioSound.PLAYING
         except Exception:
             self.enabled = False
+            return
+        for name in SFX_NAMES:
+            n = self.VOICES_BUSY.get(name, self.VOICES)
+            voices = []
+            for _ in range(n):
+                s = self._sound(sfx_file(name))
+                if s is None:
+                    break
+                voices.append(s)
+            if voices:
+                self.pool[name] = voices
+                self._rr[name] = 0
+
+    def _sound(self, fn):
+        try:
+            from panda3d.core import Filename
+            s = self.mgr.getSound(Filename.fromOsSpecific(os.path.join(AUDIO_DIR, fn)), False)
+            if s is None or s.length() <= 0:
+                return None
+            return s
+        except Exception:
+            return None
 
     def path(self, fn):
         return Path(os.path.join(AUDIO_DIR, fn))
@@ -1218,7 +1701,10 @@ class AudioManager:
 
     # ── SFX ───────────────────────────────────────────────────────────────
     def play(self, name, volume=1.0, pitch=1.0, var=0.04, min_gap=0.035):
-        if not self.enabled or self._Audio is None:
+        if not self.enabled:
+            return None
+        voices = self.pool.get(name)
+        if not voices:
             return None
         now = time.time()
         if now - self._last_play.get(name, 0.0) < min_gap:
@@ -1227,12 +1713,27 @@ class AudioManager:
         v = volume * self.sfx_volume()
         if v <= 0.001:
             return None
-        p = pitch * (1.0 + random.uniform(-var, var))
+        # свободный голос; если все заняты — перехватить самый старый
+        i0 = self._rr[name]
+        n = len(voices)
+        snd = None
+        for j in range(n):
+            s = voices[(i0 + j) % n]
+            if s.status() != self._PLAYING:
+                snd = s
+                self._rr[name] = (i0 + j + 1) % n
+                break
+        if snd is None:
+            snd = voices[i0]
+            self._rr[name] = (i0 + 1) % n
+            snd.stop()
         try:
-            return self._Audio(self.path(sfx_file(name)), volume=v, pitch=p,
-                               auto_destroy=True, group=None, eternal=True)
+            snd.setVolume(min(1.0, v))
+            snd.setPlayRate(max(0.25, pitch * (1.0 + random.uniform(-var, var))))
+            snd.play()
         except Exception:
             return None
+        return snd
 
     def duck_music(self, amount=0.35, dur=1.2):
         """Приглушить музыку (фанфары, вылупление)."""
@@ -1241,7 +1742,7 @@ class AudioManager:
 
     # ── музыка ────────────────────────────────────────────────────────────
     def play_music(self, track, restart=False):
-        if not self.enabled or self._Audio is None:
+        if not self.enabled:
             self.track = track
             return
         if track == self.track and not restart:
@@ -1253,12 +1754,15 @@ class AudioManager:
         self.climax = False
         self.layers = []
         for lname in track_layers(track):
-            try:
-                a = self._Audio(self.path(music_file(track, lname)), volume=0.0, loop=True,
-                                autoplay=True, group=None, eternal=True)
-            except Exception:
-                a = None
+            a = self._sound(music_file(track, lname))
+            if a is not None:
+                a.setLoop(True)
+                a.setVolume(0.0)
             self.layers.append({"name": lname, "audio": a, "vol": 0.0, "target": 0.0})
+        # все слои стартуют в одном кадре — иначе разъедутся по долям
+        for L in self.layers:
+            if L["audio"] is not None:
+                L["audio"].play()
 
     def stop_music(self):
         for L in self.layers:
@@ -1277,13 +1781,28 @@ class AudioManager:
         self.heartbeat = bool(on)
 
     @staticmethod
-    def pick_battle_track(last):
-        choices = [i for i in range(len(BATTLE_TRACKS)) if i != last]
-        return random.choice(choices)
+    def pick_battle_track(history):
+        """Случайный боевой трек, кроме двух последних сыгранных."""
+        if isinstance(history, int):
+            history = [history]
+        recent = [h for h in (history or []) if isinstance(h, int)][-2:]
+        choices = [i for i in range(len(BATTLE_TRACKS)) if i not in recent]
+        return random.choice(choices or list(range(len(BATTLE_TRACKS))))
 
     def battle_track_name(self):
         if self.track and self.track.startswith("battle"):
-            return BATTLE_TRACKS[int(self.track[-1])]["name"]
+            try:
+                return BATTLE_TRACKS[int(self.track[6:])]["name"]
+            except (ValueError, IndexError):
+                return ""
+        return ""
+
+    def battle_track_genre(self):
+        if self.track and self.track.startswith("battle"):
+            try:
+                return BATTLE_TRACKS[int(self.track[6:])].get("genre", "")
+            except (ValueError, IndexError):
+                return ""
         return ""
 
     def _targets(self):
@@ -1308,6 +1827,10 @@ class AudioManager:
     def update(self, dt):
         if not self.enabled:
             return
+        try:
+            self.mgr.update()
+        except Exception:
+            pass
         self.elapsed += dt
         if self._duck_t > 0:
             self._duck_t -= dt
@@ -1324,22 +1847,23 @@ class AudioManager:
                 L["vol"] = min(tgt, L["vol"] + dt * rate)
             elif L["vol"] > tgt:
                 L["vol"] = max(tgt, L["vol"] - dt * rate * 0.7)
-            if L["audio"] is not None:
-                try:
-                    L["audio"].volume = L["vol"] * mv
-                except Exception:
-                    pass
+            a = L["audio"]
+            if a is not None:
+                v = L["vol"] * mv
+                if abs(v - L.get("_sent", -1.0)) > 0.002:
+                    L["_sent"] = v
+                    a.setVolume(v)
         alive = []
         for L in self.dying:
             L["vol"] -= dt * 1.5
             if L["vol"] <= 0:
                 try:
-                    L["audio"].stop(destroy=True)
+                    L["audio"].stop()
                 except Exception:
                     pass
             else:
                 try:
-                    L["audio"].volume = L["vol"] * mv
+                    L["audio"].setVolume(L["vol"] * mv)
                 except Exception:
                     pass
                 alive.append(L)
@@ -1352,6 +1876,20 @@ class AudioManager:
 
     def active_layers(self):
         return [L["name"] for L in self.layers if L["vol"] > 0.05]
+
+    def shutdown(self):
+        for L in self.layers + self.dying:
+            try:
+                L["audio"].stop()
+            except Exception:
+                pass
+        self.layers, self.dying = [], []
+        for voices in self.pool.values():
+            for s in voices:
+                try:
+                    s.stop()
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — battle.py
+BIRD GAME 3 v3.10 — battle.py
 Бой: Обычный (Баттл-Рояль, План «Ковёр» без полётов, План «Хот-Спот» с
 точками и возрождением, события хаоса), Соревновательный (5×5, Напарники
 2×2, Дуэль 1×1, Премьер — по раундам со сменой сторон), Нашествие.
@@ -637,7 +637,16 @@ class HUD:
         if crit:
             s *= 1.3
             txt += "!"
-        t = M.label(txt, self.root, (0, 0), s, color, origin=(0, 0), bold=True, z=-0.06)
+        # пул надписей: создание Text в Ursina дорогое (~3 мс), переиспользуем
+        pool = self.__dict__.setdefault("_num_pool", [])
+        if pool:
+            t = pool.pop()
+            t.enabled = True
+            M.set_text(t, txt)
+            t.color = M.col(color)
+            t.scale = s
+        else:
+            t = M.label(txt, self.root, (0, 0), s, color, origin=(0, 0), bold=True, z=-0.06)
         t.wpos = Vec3(pos) + Vec3(random.uniform(-0.4, 0.4), random.uniform(0.2, 0.6), random.uniform(-0.4, 0.4))
         t.life = D.COMBAT["dmg_number_life"]
         t.t = 0.0
@@ -645,7 +654,11 @@ class HUD:
         t.vy = random.uniform(1.6, 2.4)
         self.nums.append(t)
         if len(self.nums) > 40:
-            destroy(self.nums.pop(0))
+            self._free_num(self.nums.pop(0))
+
+    def _free_num(self, t):
+        t.enabled = False
+        self.__dict__.setdefault("_num_pool", []).append(t)
 
     # ── кадр ─────────────────────────────────────────────────────────────
     def update(self, dt, rdt):
@@ -679,16 +692,18 @@ class HUD:
             f = me.hp / me.max_hp
             if f < D.COMBAT["low_hp"]:
                 lowk = (1 - f / D.COMBAT["low_hp"]) * (0.65 + 0.35 * math.sin(self._t * 6))
-        self.edges.enabled = lowk > 0.005
-        if lowk > 0.005:
+        on = lowk > 0.005
+        if self.edges.enabled != on:
+            self.edges.enabled = on
+        if on:
             for e in self.edges.children:
-                e.color = Color(1, 1, 1, lowk)
+                M.set_color(e, (1, 1, 1, lowk))
         zk = 0.0
         if me.alive and b.zone is not None and b.zone.active and b.zone.dist_out(me.pos.x, me.pos.z) > 0:
             zk = 0.22 + 0.08 * math.sin(self._t * 10)
-        self.vig_zone.color = M.col("#ff3b1f", zk)
+        M.set_color(self.vig_zone, "#ff3b1f", zk)
         pk = 0.12 if (me.alive and "poison" in me.status) else 0.0
-        self.vig_poison.color = M.col("#84cc16", pk)
+        M.set_color(self.vig_poison, "#84cc16", pk)
         if self.flash_t > 0:
             self.flash_t -= rdt
             c = self.vig_flash.color
@@ -701,7 +716,12 @@ class HUD:
                 speed_k = max(speed_k, 0.55)
             if me.forced is not None:
                 speed_k = 1.0
-        for e in self.wind:
+        wind_on = speed_k > 0.01
+        if not wind_on and getattr(self, "_wind_vis", True):
+            for e in self.wind:
+                M.set_color(e, "#ffffff", 0.0)
+        self._wind_vis = wind_on
+        for e in (self.wind if wind_on else ()):
             e.k += rdt * (1.2 + speed_k * 2.5)
             if e.k > 1.0:
                 e.k = random.uniform(0, 0.15)
@@ -711,7 +731,7 @@ class HUD:
             e.position = (math.cos(a) * r * self.ar * 0.5, math.sin(a) * r * 0.55, 0.5)
             e.rotation_z = -e.ang + 90
             e.scale_y = 0.03 + speed_k * 0.09
-            e.color = M.col("#ffffff", speed_k * 0.35 * math.sin(e.k * math.pi))
+            M.set_color(e, "#ffffff", speed_k * 0.35 * math.sin(e.k * math.pi))
         # режим
         self._update_mode_panel()
         # миникарта
@@ -742,18 +762,18 @@ class HUD:
             elif dout > -D.ZONE["edge_warn"]:
                 txt, wc = D.ZONE_WARN_EDGE, UI["amber"]
         M.set_text(self.warn, txt)
-        self.warn.color = M.col(wc, 0.75 + 0.25 * math.sin(self._t * 8))
         if txt:
+            self.warn.color = M.col(wc, 0.75 + 0.25 * math.sin(self._t * 8))
             self.warn_bg.scale_x = M.text_width(self.warn) + 0.05
-            self.warn_bg.color = M.col("#000000", 0.55)
+            M.set_color(self.warn_bg, "#000000", 0.55)
         else:
-            self.warn_bg.color = M.col("#000000", 0.0)
+            M.set_color(self.warn_bg, "#000000", 0.0)
         # цифры урона
         alive = []
         for t in self.nums:
             t.t += rdt
             if t.t >= t.life:
-                destroy(t)
+                self._free_num(t)
                 continue
             t.wpos = t.wpos + Vec3(0, t.vy * rdt, 0)
             sp = world_to_ui(t.wpos)
@@ -832,7 +852,7 @@ class HUD:
                 cd = p.skill_cd
                 cdm = p.cls_skill["cd"] * p.mods["cd_mul"] if p.cls_skill["cd"] > 0 else 1
             if not unlocked:
-                sl.abbr.color = M.col(UI["text_mute"])
+                M.set_color(sl.abbr, UI["text_mute"])
                 M.set_text(sl.lock, f"★{D.SLOTS[i]['star']}")
                 sl.cd_fill.scale_y = sl.h
                 M.set_text(sl.cd_txt, "")
@@ -842,12 +862,13 @@ class HUD:
             if cd > 0:
                 sl.cd_fill.scale_y = max(1e-4, sl.h * D.clamp(cd / max(cdm, 0.01), 0, 1))
                 M.set_text(sl.cd_txt, f"{cd:.1f}" if cd < 3 else f"{int(math.ceil(cd))}")
-                sl.abbr.color = M.col(sl.color_c, 0.12)
+                M.set_color(sl.abbr, sl.color_c, 0.12)
                 sl.set_border("#334155", 0.9)
             else:
-                sl.cd_fill.scale_y = 0.0001
+                if sl.cd_fill.scale_y > 0.00011:
+                    sl.cd_fill.scale_y = 0.0001
                 M.set_text(sl.cd_txt, "")
-                sl.abbr.color = M.col(sl.color_c)
+                M.set_color(sl.abbr, sl.color_c)
                 active = (i == 6 and p.blocking)
                 sl.set_border("#ffffff" if active else sl.color_c, 0.95)
 
@@ -868,7 +889,7 @@ class HUD:
                 pt = ch.pt
                 c = hs.team_color(pt["owner"])
                 ch.set_border(UI["amber"] if pt["contested"] else c, 0.95)
-                ch.lbl.color = M.col(c)
+                M.set_color(ch.lbl, c)
                 side = "A" if pt["prog"] > 0 else "B"
                 ch.bar.set(abs(pt["prog"]), hs.team_color(side))
             me = b.view_bird()
@@ -922,6 +943,13 @@ class HUD:
         b = self.battle
         k = self.mini_scale
         me = b.view_bird() or b.player
+        # стрелка игрока — каждый кадр, остальное — ~20 раз в секунду
+        self.mini_player.position = (me.pos.x * k, me.pos.z * k, -0.03)
+        self.mini_player.rotation_z = -(b.cam.yaw if me is b.player else me.yaw)
+        self._mm_t = getattr(self, "_mm_t", 0.0) + 1
+        if self._mm_t < 3:
+            return
+        self._mm_t = 0
         z = b.zone
         if z is not None and z.active:
             self.mini_zone.enabled = True
@@ -943,9 +971,10 @@ class HUD:
                 continue
             d = self.mini_dots[i]
             i += 1
-            d.enabled = True
+            if not d.enabled:
+                d.enabled = True
             d.position = (o.pos.x * k, o.pos.z * k, -0.02)
-            d.color = M.col(UI["ally"] if ally else (UI["amber"] if o.boss else UI["enemy"]))
+            M.set_color(d, UI["ally"] if ally else (UI["amber"] if o.boss else UI["enemy"]))
             d.scale = 0.011 if o.boss else 0.008
         if b.hotspot is not None:
             for pt in b.hotspot.points:
@@ -953,9 +982,10 @@ class HUD:
                     break
                 d = self.mini_dots[i]
                 i += 1
-                d.enabled = True
+                if not d.enabled:
+                    d.enabled = True
                 d.position = (pt["x"] * k, pt["z"] * k, -0.018)
-                d.color = M.col(b.hotspot.team_color(pt["owner"]), 0.9)
+                M.set_color(d, b.hotspot.team_color(pt["owner"]), 0.9)
                 d.scale = 0.016
         for p in b.world.pickups:
             if i >= len(self.mini_dots):
@@ -964,14 +994,14 @@ class HUD:
                 continue
             d = self.mini_dots[i]
             i += 1
-            d.enabled = True
+            if not d.enabled:
+                d.enabled = True
             d.position = (p.pos.x * k, p.pos.z * k, -0.015)
-            d.color = M.col("#4ade80", 0.8)
+            M.set_color(d, "#4ade80", 0.8)
             d.scale = 0.005
         for j in range(i, len(self.mini_dots)):
-            self.mini_dots[j].enabled = False
-        self.mini_player.position = (me.pos.x * k, me.pos.z * k, -0.03)
-        self.mini_player.rotation_z = -(b.cam.yaw if me is b.player else me.yaw)
+            if self.mini_dots[j].enabled:
+                self.mini_dots[j].enabled = False
 
     def _make_board(self):
         b = self.battle
@@ -1050,8 +1080,10 @@ class Battle:
         self.save = game.save
         self.audio = game.audio
         self.settings = game.save.settings
-        self.mode = mode
+        self.mode_id = mode                 # как выбран (у тренировки — «p_comp» и т.п.)
+        self.mode = D.mode_base(mode)       # базовый режим — для правил боя
         self.md = D.MODES[mode]
+        mode = self.mode
         self.teams = self.md["teams"] > 0
         self.rounds = self.md.get("zone") == "round"
         self.no_flight = bool(self.md.get("no_flight"))
@@ -1122,8 +1154,11 @@ class Battle:
             for b in self.birds:
                 self._hitbox(b)
         # музыка
-        last = self.save.last.get("battle_track", -1)
-        idx = self.audio.pick_battle_track(last if isinstance(last, int) else -1)
+        hist = self.save.last.get("battle_hist")
+        if not isinstance(hist, list):
+            last = self.save.last.get("battle_track", -1)
+            hist = [last] if isinstance(last, int) else []
+        idx = self.audio.pick_battle_track(hist)
         self.save.set_last(battle_track=idx)
         self.audio.play_music(f"battle{idx}")
         self.audio.set_intensity(0.0)
@@ -1608,11 +1643,11 @@ class Battle:
         wave = max(0, self.wave - (0 if won else 1)) if mode == "waves" else 0
         rounds_won = self.score["A"] if self.rounds else 0
         cap = self.hotspot.pct("A") if self.hotspot is not None else 0.0
-        rewards = D.battle_rewards(mode, self.difficulty, place, total, me.kills, me.damage_dealt, won,
+        rewards = D.battle_rewards(self.mode_id, self.difficulty, place, total, me.kills, me.damage_dealt, won,
                                    wave, me.picked_feathers, me.mods, rounds_won=rounds_won, capture_pct=cap,
                                    hyper=self.hyper)
         res = {
-            "bird": me.id, "mode": mode, "map": self.map_id, "difficulty": self.difficulty,
+            "bird": me.id, "mode": self.mode_id, "base": mode, "map": self.map_id, "difficulty": self.difficulty,
             "won": won, "place": place, "total": total, "kills": me.kills, "damage": int(me.damage_dealt),
             "wave": wave, "rewards": rewards, "died": not me.alive or me.deaths > 0, "duration": self.time,
             "title": title, "sub": sub, "hints": self._hints(won), "picked": me.picked_feathers,

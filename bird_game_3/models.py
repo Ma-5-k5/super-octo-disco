@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — models.py
+BIRD GAME 3 v3.10 — models.py
 Процедурная графика из примитивов:
   • шейдер с плоским затенением, солнцем, амбиентом, туманом и свечением
   • меш-примитивы (low-poly сфера, конус, цилиндр, перо, тор, кольцо, звезда…)
@@ -21,7 +21,9 @@ from pathlib import Path
 
 import numpy as np
 from panda3d.core import (NodePath, TransparencyAttrib, Texture as PandaTexture,
-                          FrameBufferProperties, PerspectiveLens, ColorBlendAttrib)
+                          FrameBufferProperties, PerspectiveLens, ColorBlendAttrib, GeomVertexArrayFormat,
+                          GeomVertexFormat, GeomVertexData, GeomTriangles, Geom, GeomNode, InternalName,
+                          OmniBoundingVolume, SamplerState, Shader as PandaShader)
 from ursina import (Entity, Mesh, Shader, Vec2, Vec3, Vec4, Color, Text, Button, Quad,
                     camera, scene, destroy, application, mouse, held_keys)
 import ursina.text as _ursina_text
@@ -662,9 +664,30 @@ def label(text, parent=None, pos=(0, 0), scale=1.0, color=None, origin=(-0.5, 0.
 
 
 def set_text(t, s):
-    s = T(s)
-    if t.text != s:
-        t.text = s
+    """Обновить текст, только если исходная строка изменилась (без T() и
+    перестройки TextNode каждый кадр)."""
+    if getattr(t, "_raw_text", None) == s:
+        return
+    t._raw_text = s
+    s2 = T(s)
+    if t.text != s2:
+        t.text = s2
+
+
+def set_color(e, c, a=None):
+    """Цвет сущности с кэшем: если не изменился — ничего не делаем.
+    c — hex/tuple/Color; a — альфа (переопределяет)."""
+    if isinstance(c, str):
+        r = rgba(c)
+    else:
+        r = (c[0], c[1], c[2], c[3] if len(c) > 3 else 1.0)
+    if a is not None:
+        r = (r[0], r[1], r[2], a)
+    key = (round(r[0], 3), round(r[1], 3), round(r[2], 3), round(r[3], 3))
+    if getattr(e, "_cc_key", None) == key:
+        return
+    e._cc_key = key
+    e.color = Color(*r)
 
 
 def text_width(t):
@@ -695,7 +718,7 @@ class Panel(Entity):
 
     def set_border(self, c, a=0.9):
         if self.border:
-            self.border.color = col(c, a)
+            set_color(self.border, c, a)
 
     def top_left(self, dx=0.0, dy=0.0):
         return (-self.w / 2 + dx, self.h / 2 - dy)
@@ -775,7 +798,7 @@ class Btn(Button):
 
     def set_border(self, c, a=0.95):
         if self.border_e:
-            self.border_e.color = col(c, a)
+            set_color(self.border_e, c, a)
 
 
 def _tint(c, k):
@@ -1001,6 +1024,11 @@ def _lum(c):
     return 0.3 * r + 0.59 * g + 0.11 * b
 
 
+# ── профили анимации — в data.py (по ним же считается «контент» птицы) ──
+ANIM_DEFAULT = D.ANIM_DEFAULT
+ANIM_STYLES = D.ANIM_STYLES
+
+
 class BirdModel(Entity):
     """
     Low-poly птица из примитивов. Ноги в y=0 (стоит НА поверхности).
@@ -1045,8 +1073,32 @@ class BirdModel(Entity):
         self.tint = (1.0, 1.0, 1.0)
         self.fan_k = 1.0
         self.pose = Entity(parent=self)
+        self.anim = dict(ANIM_DEFAULT, **ANIM_STYLES.get(bird_id, {}))
+        self.fx_sink = None
+        self.crest_e = None
+        self.neck = []
+        self.ember_rate = 0.0
+        self._ember_acc = 0.0
+        self._trail_acc = 0.0
+        self._fk_sent = -1.0
+        self._pose_p = 0.0
+        self._pose_r = 0.0
+        self.step_ph = 0.0
+        self._glide_clock = random.uniform(0, 5)
+        self._glide_k = 0.0
+        self._bound_k = 0.0
+        self.jab_t = 0.0
+        self.jab_pow = 1.0
+        self._look_t = random.uniform(0.5, 2.5)
+        self._look_yaw = self._look_yaw_t = 0.0
+        self._look_tilt = self._look_tilt_t = 0.0
+        self._lid_sent = -1.0
+        self._sleep_sent = False
+        self._tiny_done = False
         self._build()
         self._finalize_bounds()
+        self._pose_base_y = float(self.pose.getY())
+        self._wing_mode = "flip" if "flippers" in self.feats else ("tiny" if "tiny_wings" in self.feats else "normal")
         glow = self.cols.get("glow")
         if not statue and (self.is_phoenix or "evo_glow" in self.feats or glow):
             self._build_halo(glow or self.cols["accent"])
@@ -1097,8 +1149,10 @@ class BirdModel(Entity):
                 mb.add("sphere", C + (math.sin(a) * w * 0.46, rng.uniform(-0.1, 0.2) * h, math.cos(a) * l * 0.46),
                        0.06, color=D.shade(c["belly"], 0.3))
 
-        # шея
+        # шея (длинная — цепочка из 3 суставов, см. ниже; короткая — в корпусе)
         neck_n = int(sh["neck"])
+        self.neck = []
+        neck_pts = None
         if neck_n > 0:
             N0 = C + np.array([0.0, h * 0.32, l * 0.3])
             rise = 0.2 * neck_n + 0.12
@@ -1109,11 +1163,15 @@ class BirdModel(Entity):
             segs = neck_n * 2 + 2
             nr = 0.17 if sh["body"] != "tiny" else 0.12
             neck_col = c["accent"] if self.bird_id == "vulture" else body_col
-            for i in range(segs + 1):
-                tt = i / segs
-                p = (1 - tt) ** 2 * N0 + 2 * (1 - tt) * tt * P1 + tt ** 2 * Hn
-                r = nr * (1.0 - 0.25 * tt)
-                mb.add("sphere", p, (r * 2, r * 2.1, r * 2), color=neck_col)
+            if neck_n >= 2:
+                neck_pts = (N0, P1, Hn, nr, neck_col, segs)
+                mb.add("sphere", N0, (nr * 2.2, nr * 2.2, nr * 2.2), color=neck_col)
+            else:
+                for i in range(segs + 1):
+                    tt = i / segs
+                    p = (1 - tt) ** 2 * N0 + 2 * (1 - tt) * tt * P1 + tt ** 2 * Hn
+                    r = nr * (1.0 - 0.25 * tt)
+                    mb.add("sphere", p, (r * 2, r * 2.1, r * 2), color=neck_col)
             H = Hn + np.array([0.0, hr * 0.55, hr * 0.25])
         else:
             H = C + np.array([0.0, dims["up"], dims["fwd"]])
@@ -1121,10 +1179,13 @@ class BirdModel(Entity):
                 H = C + np.array([0.0, h * 0.5 + hr * 0.45, 0.06])
         self.H = H
         self.body_e = self._part(mb, self.pose)
+        if neck_pts is not None:
+            self._build_neck(*neck_pts)
 
         # ── голова (отдельная группа: наклон во сне) ───────────────────────
         J = H - np.array([0.0, hr * 0.85, 0.0])
         self.head = Entity(parent=self.pose, position=tuple(J))
+        self._head_pos0 = Vec3(*J)
         hb = MeshBuilder()
         Hl = H - J  # координаты относительно шарнира
         hb.add("sphere", Hl, hr * 2, color=head_col)
@@ -1197,8 +1258,17 @@ class BirdModel(Entity):
         hb.add("cone8", B + (0, bt * 0.22, -bt * 0.3), (bt * 2.0, bl + bt * 0.3, bt * 1.5), (90, 0, 0), color=bc)
         hb.add("cone8", B + (0, -bt * 0.42, -bt * 0.3), (bt * 1.7, (bl + bt * 0.3) * 0.78, bt * 1.0), (90, 0, 0),
                color=D.shade(bc, -0.12))
+        Lu = bl + bt * 0.3
+        y_up = B[1] + bt * 0.22
         if bk["hook"]:
-            hb.add("cone", B + (0, bt * 0.05, bl * 0.9), (bt * 1.1, bt * 1.3, bt * 0.9), (150, 0, 0), color=bc)
+            # крючок — продолжение надклювья: начинается там, где сечение конуса
+            # совпадает с его основанием, и загибается вниз чуть дальше кончика
+            # (раньше отдельный конус под 150° торчал «лишней пирамидой»)
+            rh = 0.34
+            z_h = B[2] - bt * 0.3 + Lu * (1.0 - rh)
+            a = np.array([B[0], y_up - bt * 0.04, z_h])
+            b = np.array([B[0], y_up - bt * 0.62, B[2] + bl + bt * 0.08])
+            hb.add_segment(a, b, bt * 2.0 * rh, bc, prim="cone8")
         if "cere" in self.feats:
             hb.add("sphere", B + (0, bt * 0.45, -bt * 0.15), (bt * 2.2, bt * 1.2, bt * 1.4), color="#f3c74a")
         if "knob" in self.feats:
@@ -1206,9 +1276,14 @@ class BirdModel(Entity):
         if "comb" in self.feats or "wattle" in self.feats:
             hb.add("sphere", B + (0, -bt * 2.4, -bt * 0.6), (bt * 1.4, bt * 2.8, bt * 1.2), color=c["accent"])
         if self.bird_id == "flamingo":
-            hb.add("cone", B + (0, -bt * 0.1, bl * 0.75), (bt * 1.5, bt * 1.6, bt * 1.2), (140, 0, 0), color="#1c1c1c")
+            # чёрный загнутый кончик — тоже продолжение клюва, без отдельной пирамиды
+            z_f = B[2] - bt * 0.3 + Lu * 0.55
+            a = np.array([B[0], y_up - bt * 0.1, z_f])
+            b = np.array([B[0], y_up - bt * 1.05, B[2] + bl * 1.02])
+            hb.add_segment(a, b, bt * 0.95, "#1c1c1c", prim="cone8")
         if self.bird_id == "seagull":
-            hb.add("sphere", B + (0, -bt * 0.45, bl * 0.6), bt * 0.9, color=c["accent"])
+            # красное пятнышко на подклювье — утоплено в него, а не шар рядом
+            hb.add("sphere", B + (0, -bt * 0.5, bl * 0.48), (bt * 0.55, bt * 0.36, bt * 0.62), color=c["accent"])
 
         # хохолок
         nc = int(sh["crest"])
@@ -1230,7 +1305,15 @@ class BirdModel(Entity):
                     cb.add("feather", Hl + (k * hr * 0.1, hr * 0.7, hr * 0.1), (hr * 0.7, 1.0, ln),
                            (-62 - abs(k) * 6, k * 9, 0), color=col_i)
             crest_e = self._part(cb, self.head, emissive=0.55 if self.is_phoenix else 0.0)
+        self.crest_e = crest_e
         self.head_e = self._part(hb, self.head)
+        if self.neck:
+            # голова едет на конце шеи; мировое положение в позе покоя сохраняется
+            self.head.world_parent = self.neck_end
+            self._head_pos0 = Vec3(*self.head.getPos())
+            self._head_p0 = float(self.head.getP())
+        else:
+            self._head_p0 = 0.0
 
         # ── крылья (шарнир на плечах) ───────────────────────────────────────
         self.wings = []
@@ -1402,6 +1485,34 @@ class BirdModel(Entity):
                 seg.position = (0, 0, 0)
                 prev_node = nxt
 
+    def _build_neck(self, N0, P1, Hn, nr, neck_col, segs):
+        """Длинная шея: 3 сустава по кривой Безье. Каждый — Entity с куском шеи
+        вдоль своей оси +y; следующий сустав — на конце предыдущего."""
+        K = 3
+        ts = [i / K for i in range(K + 1)]
+        pts = [(1 - t) ** 2 * N0 + 2 * (1 - t) * t * P1 + t ** 2 * Hn for t in ts]
+        parent = self.pose
+        prev_abs = 0.0
+        per = max(2, (segs + 1) // K + 1)
+        for i in range(K):
+            a, b = pts[i], pts[i + 1]
+            d = b - a
+            L = float(math.hypot(d[1], d[2]))
+            ang = math.degrees(math.atan2(d[2], d[1]))   # наклон вперёд от вертикали
+            j = Entity(parent=parent, position=tuple(a) if i == 0 else (0, self.neck[-1][2], 0),
+                       rotation=(ang - prev_abs, 0, 0))
+            sb = MeshBuilder()
+            for k in range(per + 1):
+                tt = k / per
+                gt = (i + tt) / K
+                r = nr * (1.0 - 0.25 * gt)
+                sb.add("sphere", (0, L * tt, 0), (r * 2, r * 2.1, r * 2), color=neck_col)
+            self._part(sb, j)
+            self.neck.append([j, ang - prev_abs, L, 0.0])    # узел, угол покоя, длина, текущий сдвиг
+            prev_abs = ang
+            parent = j
+        self.neck_end = Entity(parent=parent, position=(0, self.neck[-1][2], 0))
+
     def _finalize_bounds(self):
         try:
             mn, mx = self.pose.getTightBounds(self)
@@ -1424,24 +1535,20 @@ class BirdModel(Entity):
                       scale=(1.35, 1.25, 1.55), emissive=1.0, alpha=0.13)
         make_additive(self.halo)
         self.halo.base_alpha = 0.13
+        self.halo_m = self.halo.model
         self.halo_col = rgba(glow_col)
 
     def _embers_init(self, n):
+        """Искры вокруг огненных/эволюционных птиц — теперь не свои сущности,
+        а частицы в общем ParticleBatch (fx_sink задаёт владелец модели)."""
         cols = self.cols.get("particles") or [self.cols.get("glow") or self.cols["accent"], self.cols["accent"]]
         self.ember_cols = [rgba(cc) for cc in cols]
-        for _ in range(n):
-            e = E(shared_mesh("box"), parent=scene, scale=0.05, emissive=1.0, alpha=0.9)
-            make_additive(e)
-            e.life = random.uniform(0, 1.2)
-            e.max_life = random.uniform(0.8, 1.5)
-            e.vel = Vec3(0, 0, 0)
-            e.colr = random.choice(self.ember_cols)
-            self.embers.append(e)
+        self.ember_rate = n / 1.1
+        self.embers = [True]
 
     def on_destroy(self):
-        for e in self.embers:
-            destroy(e)
         self.embers = []
+        self.fx_sink = None
 
     # ── тонировка / вспышки ───────────────────────────────────────────────
     def set_tint(self, r, g=None, b=None):
@@ -1453,12 +1560,18 @@ class BirdModel(Entity):
     def _apply_tint(self):
         r, g, b = self.tint
         f = 1.0 + 1.6 * max(0.0, self.flash_t) / 0.1
+        key = (round(r * f, 3), round(g * f, 3), round(b * f, 3))
+        if key == getattr(self, "_tint_sent", None):
+            return
+        self._tint_sent = key
         for p in self.parts:
-            p.color = Color(r * f, g * f, b * f, getattr(p, "base_alpha", 1.0))
+            m = p.model
+            if m is not None:
+                m.setColorScale(key[0], key[1], key[2], getattr(p, "base_alpha", 1.0))
         if self.halo is not None:
             hc = self.halo_col
             k = min(r, g, b)
-            self.halo.color = Color(hc[0], hc[1], hc[2], self.halo.base_alpha * k)
+            self.halo_m.setColorScale(hc[0], hc[1], hc[2], self.halo.base_alpha * k)
 
     def flash(self, dur=0.1):
         self.flash_t = dur
@@ -1466,108 +1579,192 @@ class BirdModel(Entity):
 
     def set_visible(self, v):
         self.visible = v
-        for e in self.embers:
-            e.visible = v
+
+    def jab(self, power=1.0):
+        """Выпад головой/шеей при клевке."""
+        self.jab_t = 0.26
+        self.jab_pow = power
 
     # ── анимация ──────────────────────────────────────────────────────────
+    # Все повороты пишутся напрямую в NodePath (без property-сеттеров Ursina):
+    #   rotation_x=a → setP(-a); rotation_y=a → setH(-a); rotation_z=a → setR(a)
     def animate(self, dt, mode="static", speed=0.0, pitch=0.0, roll=0.0, moving=False):
         if self.statue:
             return
         self.t += dt
         t = self.t
+        P = self.anim
         flying = mode in ("fly", "stall")
-        fk_t = 1.0 if flying else 0.0
-        self.fk += (fk_t - self.fk) * min(1.0, dt * 7.0)
+        self.fk += ((1.0 if flying else 0.0) - self.fk) * min(1.0, dt * 7.0)
         fk = self.fk
+        sx = getattr(self, "_glide_k", 0.0)
 
-        # лапы втягиваются в туловище (с мини-анимацией пальцев)
-        for pivot, toes in self.legs:
-            pivot.scale_y = 1.0 - 0.86 * fk
-            toes.rotation_x = -80 * fk
-            toes.scale = 1.0 - 0.45 * fk
+        # лапы втягиваются в туловище
+        if abs(fk - self._fk_sent) > 0.004:
+            self._fk_sent = fk
+            for pivot, toes in self.legs:
+                pivot.setSy(1.0 - 0.86 * fk)
+                toes.setP(80 * fk)
+                toes.setScale(1.0 - 0.45 * fk)
 
-        # корпус
+        # ── походка / корпус ─────────────────────────────────────────────
+        walk = P["walk"]
+        bob = 0.0
+        head_dz = 0.0
+        tp, tr = 0.0, 0.0
         if mode == "fly":
             tp = D.clamp(-pitch * 0.65, -40, 40)
             tr = D.clamp(roll, -35, 35)
-            bob = math.sin(self.wing_phase) * 0.03
+            bob = math.sin(self.wing_phase) * (0.06 if P.get("elegant") else 0.03)
         elif mode == "stall":
             tp = 30 + math.sin(t * 9) * 6
             tr = math.sin(t * 7) * 12
-            bob = 0.0
         elif mode == "dead":
-            tp, tr, bob = 0.0, 80.0, 0.0
+            tp, tr = 0.0, 80.0
+        elif mode == "ground" and moving:
+            hz = {"hop": 7.0, "bob": 5.5, "waddle": 4.2, "strut": 4.6, "stilt": 2.6, "scurry": 13.0,
+                  "sidestep": 5.0}.get(walk, 5.0) * (0.7 + 0.5 * min(1.5, speed))
+            self.step_ph += dt * hz * math.tau
+            sp = self.step_ph
+            if walk == "hop":
+                bob = abs(math.sin(sp * 0.5)) * 0.14
+                tp = -6 * abs(math.sin(sp * 0.5))
+            elif walk == "bob":
+                bob = abs(math.sin(sp)) * 0.035
+                head_dz = 0.09 * (math.sin(sp) if math.sin(sp) > -0.2 else -0.2)
+            elif walk == "waddle":
+                bob = abs(math.sin(sp)) * 0.04
+                tr = math.sin(sp) * 10
+            elif walk == "strut":
+                bob = abs(math.sin(sp)) * 0.045
+                tp = -3 + math.sin(sp * 2) * 2
+                head_dz = 0.05 * math.sin(sp)
+            elif walk == "stilt":
+                bob = abs(math.sin(sp)) * 0.03
+                head_dz = 0.04 * math.sin(sp)
+            elif walk == "scurry":
+                bob = abs(math.sin(sp)) * 0.025
+                tp = 9
+            else:  # sidestep
+                bob = abs(math.sin(sp)) * 0.03
+                tr = math.sin(sp) * 6
         else:
-            tp, tr = 0.0, 0.0
-            bob = abs(math.sin(t * 11)) * 0.05 if (mode == "ground" and moving) else 0.0
+            # дыхание в покое
+            bob = math.sin(t * 2.1) * 0.008
         k = min(1.0, dt * 8)
-        self.pose.rotation_x += (tp - self.pose.rotation_x) * k
-        self.pose.rotation_z += (tr - self.pose.rotation_z) * k
-        base_y = getattr(self, "_pose_base_y", None)
-        if base_y is None:
-            self._pose_base_y = base_y = self.pose.y
-        self.pose.y = base_y + bob
+        self._pose_p += (tp - self._pose_p) * k
+        self._pose_r += (tr - self._pose_r) * k
+        self.pose.setHpr(0, -self._pose_p, self._pose_r)
+        self.pose.setY(self._pose_base_y + bob)
 
-        # крылья: складываются при пикировании, раскрываются при наборе
+        # ── крылья ───────────────────────────────────────────────────────
         if flying:
             climb = D.clamp(pitch / 40.0, -1.0, 1.0)
+            diving = climb < -0.35
             if mode == "stall":
                 sweep_t, amp, freq, bias = 6.0, 55.0, 8.5, 0.0
-            elif climb < -0.35:
+            elif diving:
                 fold = (-climb - 0.35) / 0.65
+                if P.get("dart"):
+                    fold = min(1.0, fold * 1.6)
                 sweep_t = 30 + 35 * fold
                 amp = 14 - 8 * fold
                 freq = 3.5
                 bias = 18 * fold
             else:
                 sweep_t = 14 - 12 * max(0.0, climb)
-                amp = 34 + 20 * max(0.0, climb) + 10 * speed
-                freq = 2.2 + 5.0 * speed + 2.0 * max(0.0, climb)
+                amp = (34 + 20 * max(0.0, climb) + 10 * speed) * P["a"]
+                freq = (2.2 + 5.0 * speed + 2.0 * max(0.0, climb)) * P["f"]
                 bias = 4.0
-            if self.is_humming:
-                freq = 16.0
-                amp = 48.0
-                sweep_t = 8.0
-            self.wing_phase += dt * freq * math.tau
-            flap_t = bias + amp * math.sin(self.wing_phase)
+            # планирование: окна парения по профилю; при наборе высоты — машем
+            g = P.get("glide", 0.0)
+            want_glide = 0.0
+            if g > 0 and mode == "fly" and not diving and climb < 0.2:
+                self._glide_clock += dt
+                cyc = 3.2 + 1.6 * g
+                if (self._glide_clock % cyc) / cyc < g:
+                    want_glide = 1.0
+            self._glide_k += (want_glide - self._glide_k) * min(1.0, dt * 2.5)
+            gk = self._glide_k
+            if P.get("hover") or self.is_humming:
+                freq, amp, sweep_t = 16.0, 48.0, 8.0 + math.sin(self.wing_phase * 0.5) * 6
+                gk = 0.0
+            elif P.get("flutter"):
+                amp *= 1.15
+                freq *= 1.1
+            # «ныряющий» полёт мелких: пачка взмахов — крылья прижаты
+            bound_fold = 0.0
+            if P.get("bound") and mode == "fly" and not diving:
+                ph = (t * 1.7) % 1.0
+                bound_fold = 1.0 if ph > 0.62 else 0.0
+            self._bound_k += (bound_fold - self._bound_k) * min(1.0, dt * 14)
+            self.wing_phase += dt * freq * math.tau * (1.0 - 0.85 * gk) * (1.0 - self._bound_k)
+            ph = self.wing_phase
+            if P.get("elegant"):
+                wave = math.sin(ph) + 0.22 * math.sin(2 * ph)       # медленный подъём, мощный мах
+            else:
+                wave = math.sin(ph)
+            flap_t = bias + amp * wave
+            # парение: крылья раскинуты (у хищников — лёгкой «галочкой»)
+            glide_flap = (-9.0 if P.get("soar") else -2.0) + math.sin(t * 1.3) * 2.0
+            glide_sweep = 24.0 if P.get("gull") else 10.0
+            flap_t = flap_t * (1 - gk) + glide_flap * gk
+            sweep_t = sweep_t * (1 - gk) + glide_sweep * gk
+            # прижатые крылья в «нырке»
+            flap_t = flap_t * (1 - self._bound_k) + 22.0 * self._bound_k
+            sweep_t = sweep_t * (1 - self._bound_k) + 72.0 * self._bound_k
             self.sweep += (sweep_t - self.sweep) * min(1.0, dt * 6)
             self.flap = flap_t
         else:
+            self._glide_k = 0.0
             if self.is_phoenix and mode in ("static", "ground"):
                 open_k = (math.sin(t * 0.7) + 1) * 0.5
                 open_k = open_k * open_k * (3 - 2 * open_k)
                 sweep_t = 80 - 66 * open_k
                 flap_t = 20 - 36 * open_k + 3 * math.sin(t * 1.9)
+            elif mode == "ground" and moving and P.get("flutter"):
+                sweep_t = 40.0
+                flap_t = 10 + 22 * math.sin(t * 18)
             else:
                 sweep_t = 80.0
                 flap_t = 20.0 + (math.sin(t * 1.6) * 1.5 if mode != "sleep" else 0.0)
             kk = min(1.0, dt * 4)
             self.sweep += (sweep_t - self.sweep) * kk
             self.flap += (flap_t - self.flap) * kk
-        flip = "flippers" in self.feats
-        for pivot, s in self.wings:
-            if flip:
-                pivot.rotation = (0, s * 8, s * (62 + 6 * math.sin(t * 2.0 + s)))
-            elif "tiny_wings" in self.feats:
-                pivot.rotation = (0, s * 70, s * 25)
-            else:
-                pivot.rotation = (0, s * self.sweep, s * self.flap)
+        if self._wing_mode == "flip":
+            for pivot, s_ in self.wings:
+                pivot.setHpr(-s_ * 8, 0, s_ * (62 + 6 * math.sin(t * 2.0 + s_)))
+        elif self._wing_mode == "tiny":
+            if not self._tiny_done:
+                self._tiny_done = True
+                for pivot, s_ in self.wings:
+                    pivot.setHpr(-s_ * 70, 0, s_ * 25)
+        else:
+            sw, fl = self.sweep, self.flap
+            for pivot, s_ in self.wings:
+                pivot.setHpr(-s_ * sw, 0, s_ * fl)
 
-        # хвост
+        # ── хвост ──────────────────────────────────────────────────────
         if self.tail_type == "peacock":
             fan_t = 0.25 if flying else 1.0
             self.fan_k += (fan_t - self.fan_k) * min(1.0, dt * 3)
-            self.tail.scale_x = self.fan_k
-            self.tail.rotation_x = -40 * (1 - self.fan_k) + math.sin(t * 1.3) * 1.5
+            self.tail.setSx(max(1e-3, self.fan_k))
+            self.tail.setP(-(-40 * (1 - self.fan_k) + math.sin(t * 1.3) * 1.5))
         else:
-            self.tail.rotation_x = math.sin(t * 1.7) * 3 + (D.clamp(pitch, -30, 30) * 0.3 if flying else 0)
-        for root, chain, kr in self.ribbons:
-            for j, (seg, nxt) in enumerate(chain):
-                amp = 5 + j * 5 + (8 if flying else 0)
-                seg.rotation_x = (8 if not flying else -4) + math.sin(t * 1.5 + kr * 0.45 + j * 0.8) * amp
-                seg.rotation_y = math.sin(t * 1.05 + kr * 0.7 + j * 0.5) * (3 + j * 3)
+            ta = math.sin(t * 1.7 * P.get("tail_f", 1.0)) * 3 * P.get("tail_a", 1.0)
+            if walk == "hop" and mode == "ground" and moving:
+                ta += 10 * abs(math.sin(self.step_ph * 0.5))
+            self.tail.setP(-(ta + (D.clamp(pitch, -30, 30) * 0.3 if flying else 0)))
+        if self.ribbons:
+            fl_ = 8 if flying else 0
+            for root, chain, kr in self.ribbons:
+                for j, (seg, nxt) in enumerate(chain):
+                    amp = 5 + j * 5 + fl_
+                    rx = (8 if not flying else -4) + math.sin(t * 1.5 + kr * 0.45 + j * 0.8) * amp
+                    ry = math.sin(t * 1.05 + kr * 0.7 + j * 0.5) * (3 + j * 3)
+                    seg.setHpr(-ry, -rx, 0)
 
-        # веки: моргание и сон
+        # ── веки: моргание и сон ─────────────────────────────────────────
         if mode == "sleep":
             self.sleep_k = min(1.0, self.sleep_k + dt * 2)
         else:
@@ -1583,43 +1780,178 @@ class BirdModel(Entity):
         if mode == "dead":
             bl = 1.0
         closed = max(bl, self.sleep_k)
-        for lid in self.lids:
-            lid.rotation_x = -105 + 105 * closed
-        # голова во сне опускается (тело не проваливается)
-        self.head.rotation_x = 14 * self.sleep_k
-        if not self.is_humming:
-            self.pose.scale_y = 1.0 - 0.03 * self.sleep_k
+        if abs(closed - self._lid_sent) > 0.01:
+            self._lid_sent = closed
+            for lid in self.lids:
+                lid.setP(105 - 105 * closed)
 
-        # свечение и частицы
+        # ── голова и шея ─────────────────────────────────────────────────
+        if self.jab_t > 0:
+            self.jab_t -= dt
+            jk = math.sin(max(0.0, self.jab_t) / 0.26 * math.pi) * self.jab_pow
+        else:
+            jk = 0.0
+        # оглядывание в покое (совы/сычи вертят головой сильнее)
+        if not flying and mode != "dead":
+            self._look_t -= dt * P.get("look", 1.0)
+            if self._look_t <= 0:
+                self._look_t = random.uniform(1.6, 4.0)
+                wide = 75 if P.get("swivel") else 28
+                self._look_yaw_t = random.uniform(-wide, wide) if random.random() < 0.7 else 0.0
+                self._look_tilt_t = random.uniform(-14, 14) if random.random() < 0.35 else 0.0
+        else:
+            self._look_yaw_t = 0.0
+            self._look_tilt_t = 0.0
+        lk = min(1.0, dt * (9.0 if P.get("swivel") else 5.0))
+        self._look_yaw += (self._look_yaw_t - self._look_yaw) * lk
+        self._look_tilt += (self._look_tilt_t - self._look_tilt) * lk
+        tap = 0.0
+        if P.get("tap") and mode in ("static", "ground") and not moving:
+            ph = (t * 0.45) % 1.0
+            if ph > 0.8:
+                tap = abs(math.sin((ph - 0.8) / 0.2 * math.pi * 3)) * 18
+        if self.neck:
+            if mode == "fly":
+                el = math.sin(t * 1.2) * 4 if P.get("elegant") else 0.0
+                tgt = (62 + el, 10 - el, -8)
+            elif mode == "stall":
+                tgt = (25, 8, -6)
+            elif mode == "dead":
+                tgt = (70, 30, 20)
+            elif mode == "ground" and moving:
+                sp = self.step_ph
+                tgt = (14 + 6 * math.sin(sp), -6 + 8 * math.sin(sp + 0.6), -6)
+            else:
+                sw_ = math.sin(t * 0.8)
+                tgt = (-6 + 3 * sw_, 12 + 4 * math.sin(t * 0.8 + 1.0), -8 + 3 * math.sin(t * 0.8 + 2.0))
+            tgt = (tgt[0] + 24 * jk, tgt[1] + 16 * jk, tgt[2] + 4 * jk)
+            nk = min(1.0, dt * (12.0 if jk > 0 else 5.0))
+            total = 0.0
+            for i, seg in enumerate(self.neck):
+                seg[3] += (tgt[i] - seg[3]) * nk
+                total += seg[3]
+                seg[0].setP(-(seg[1] + seg[3]))
+            hp = self._head_p0 + total * 0.85 - 14 * self.sleep_k - tap
+            self.head.setHpr(-self._look_yaw, hp, self._look_tilt)
+        else:
+            hp0 = self._head_pos0
+            self.head.setPos(hp0[0], hp0[1], hp0[2] + head_dz + 0.12 * jk)
+            self.head.setHpr(-self._look_yaw, -(14 * self.sleep_k + 22 * jk + tap), self._look_tilt)
+        if not self.is_humming:
+            if self.sleep_k > 0.001 or self._sleep_sent:
+                self._sleep_sent = self.sleep_k > 0.001
+                self.pose.setSy(1.0 - 0.03 * self.sleep_k)
+        # хохолок какаду: то поднимается, то опускается
+        if self.crest_e is not None and P.get("crest"):
+            ck = max(0.0, math.sin(t * 0.9)) ** 2
+            if jk > 0:
+                ck = 1.0
+            self.crest_e.setP(28 * ck)
+
+        # ── свечение, искры, шлейф ───────────────────────────────────────
         if self.halo is not None:
             pulse = 0.75 + 0.25 * math.sin(t * 2.4)
             hc = self.halo_col
             m = min(self.tint)
-            self.halo.color = Color(hc[0], hc[1], hc[2], self.halo.base_alpha * pulse * m)
+            self.halo_m.setColorScale(hc[0], hc[1], hc[2], self.halo.base_alpha * pulse * m)
         if self.flash_t > 0:
             self.flash_t -= dt
             self._apply_tint()
-        if self.embers and self.visible:
-            self._embers_update(dt, flying)
+        sink = self.fx_sink
+        if sink is not None and not self.isHidden():
+            if self.embers:
+                self._embers_update(dt, flying, sink)
+            if flying and P.get("trail"):
+                self._trail_update(dt, P["trail"], speed, pitch, sink)
 
-    def _embers_update(self, dt, flying):
-        wp = self.world_position
-        sc = self.world_scale_x
-        for e in self.embers:
-            e.life += dt
-            if e.life >= e.max_life:
-                e.life = 0.0
-                e.max_life = random.uniform(0.7, 1.5)
-                ox = random.uniform(-0.7, 0.7)
-                oz = random.uniform(-1.4, 0.4)
-                e.world_position = wp + Vec3(ox, random.uniform(0.3, 1.3), oz) * sc
-                e.vel = Vec3(random.uniform(-0.3, 0.3), random.uniform(0.6, 1.4), random.uniform(-0.3, 0.3)) * sc
-                e.colr = random.choice(self.ember_cols)
-            e.world_position += e.vel * dt
-            k = e.life / e.max_life
-            a = (1.0 - k) * 0.95 * min(self.tint)
-            e.color = Color(e.colr[0], e.colr[1], e.colr[2], a)
-            e.world_scale = (0.07 * (1.0 - k * 0.6)) * sc
+    def _emit_base(self):
+        wp = self.getPos(render_root())
+        sc = self.getSx(render_root())
+        return wp, sc
+
+    def _embers_update(self, dt, flying, sink):
+        self._ember_acc += dt * self.ember_rate * (1.6 if flying else 1.0) * max(0.2, sink.q)
+        if self._ember_acc < 1.0:
+            return
+        wp, sc = self._emit_base()
+        while self._ember_acc >= 1.0:
+            self._ember_acc -= 1.0
+            ox = random.uniform(-0.7, 0.7)
+            oz = random.uniform(-1.4, 0.4)
+            p = (wp[0] + ox * sc, wp[1] + random.uniform(0.3, 1.3) * sc, wp[2] + oz * sc)
+            v = (random.uniform(-0.3, 0.3) * sc, random.uniform(0.6, 1.4) * sc, random.uniform(-0.3, 0.3) * sc)
+            c = random.choice(self.ember_cols)
+            sink.batch.add("box", p, random.uniform(0.7, 1.5), v, 0.0, 0.0, 0.08 * sc, 0.03 * sc, c,
+                           0.95 * min(self.tint), 220)
+
+    TRAILS = {
+        # частиц/с, цвета (None — палитра птицы), размер, жизнь, ячейка атласа
+        "fire": (26, None, 0.2, 0.8, "box"),
+        "sparkle": (8, ["#ffffff", "#e0f2fe", "#bae6fd"], 0.16, 0.8, "star2d"),
+        "shimmer": (8, ["#22d3ee", "#34d399", "#fbbf24", "#3b82f6"], 0.15, 0.7, "star2d"),
+        "spark": (10, None, 0.09, 0.45, "star2d"),
+        "wind": (7, ["#e2e8f0", "#cbd5e1"], 0.07, 0.3, "box"),
+        "crow": (1.2, ["#111827", "#1f2937"], 0.32, 1.6, "feather"),
+        "dust": (2.5, ["#57534e", "#78716c"], 0.16, 1.0, "sphere"),
+    }
+
+    def _trail_update(self, dt, kind, speed, pitch, sink):
+        rate, cols, size, life, mesh = self.TRAILS[kind]
+        if kind == "wind" and speed < 0.9 and pitch > -20:
+            return
+        self._trail_acc += dt * rate * max(0.25, sink.q)
+        if self._trail_acc < 1.0:
+            return
+        wp, sc = self._emit_base()
+        q = self.getQuat(render_root())
+        fwd = q.getForward()
+        right = q.getRight()
+        cols = cols or [self.cols.get("glow") or self.cols["accent"], self.cols["accent"], self.cols["belly"]]
+        if kind == "fire" and self.cols.get("particles"):
+            cols = self.cols["particles"]
+        wl = self.wing_len * sc
+        while self._trail_acc >= 1.0:
+            self._trail_acc -= 1.0
+            r = random.random()
+            if kind in ("fire", "sparkle", "shimmer") and r < 0.5:
+                side = 1 if r < 0.25 else -1          # с кончиков крыльев
+                base = (wp[0] + right[0] * side * wl * 1.1 - fwd[0] * 0.2 * sc,
+                        wp[1] + 0.75 * sc,
+                        wp[2] + right[2] * side * wl * 1.1 - fwd[2] * 0.2 * sc)
+            else:                                     # из-за хвоста
+                base = (wp[0] - fwd[0] * 0.9 * sc, wp[1] + 0.6 * sc - fwd[1] * 0.9 * sc,
+                        wp[2] - fwd[2] * 0.9 * sc)
+            j = 0.12 * sc
+            p = (base[0] + random.uniform(-j, j), base[1] + random.uniform(-j, j), base[2] + random.uniform(-j, j))
+            up = 0.6 if kind == "fire" else (-0.4 if kind == "crow" else 0.1)
+            v = (random.uniform(-0.3, 0.3), up + random.uniform(-0.2, 0.2), random.uniform(-0.3, 0.3))
+            c = rgba(random.choice(cols))
+            a = 0.35 if kind == "wind" else (0.8 if kind != "dust" else 0.4)
+            sz = size * sc * random.uniform(0.75, 1.3)
+            sink.batch.add(mesh, p, life * random.uniform(0.7, 1.2), v, -0.5 if kind == "crow" else 0.0, 0.8,
+                           sz, sz * (0.1 if kind != "crow" else 0.9), c, a, random.uniform(-200, 200))
+            if kind == "fire" and random.random() < 0.18:
+                sink.batch.add("sphere", p, 0.5, (0, 0.4, 0), 0.0, 0.5, 0.55 * sc, 0.1 * sc, c, 0.35, 0)
+
+
+def sunburst_mesh(rays=14, inner=0.06):
+    """Плоский «веер лучей» в плоскости XY (для вылупления редких птиц)."""
+    verts, tris, cols = [], [], []
+    for i in range(rays):
+        a0 = (i / rays) * math.tau
+        a1 = a0 + math.tau / rays * 0.42
+        am = (a0 + a1) / 2
+        base = len(verts)
+        verts += [(math.cos(am) * inner, math.sin(am) * inner, 0), (math.cos(a0) * 0.5, math.sin(a0) * 0.5, 0),
+                  (math.cos(a1) * 0.5, math.sin(a1) * 0.5, 0)]
+        cols += [Color(1, 1, 1, 1), Color(1, 1, 1, 0), Color(1, 1, 1, 0)]
+        tris += [base, base + 1, base + 2]
+    return Mesh(vertices=verts, triangles=tris, colors=cols, mode="triangle")
+
+
+def render_root():
+    from ursina import application as _app
+    return _app.base.render
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2110,19 +2442,268 @@ def make_pickup_model(kind, parent=None):
 # ═══════════════════════════════════════════════════════════════════════════
 
 class _FX:
-    __slots__ = ("e", "kind", "t", "life", "vel", "grav", "drag", "s0", "s1", "c", "a0", "spin", "mesh")
+    __slots__ = ("e", "m", "kind", "t", "life", "vel", "grav", "drag", "s0", "s1", "c", "a0", "spin", "mesh")
+
+
+_PVS = """#version 140
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelMatrix;
+in vec4 p3d_Vertex;
+in vec4 p3d_Color;
+in vec2 p3d_MultiTexCoord0;
+out vec4 vcol;
+out vec2 uv;
+out vec3 wpos;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    wpos = (p3d_ModelMatrix * p3d_Vertex).xyz;
+    vcol = p3d_Color;
+    uv = p3d_MultiTexCoord0;
+}
+"""
+
+_PFS = """#version 140
+uniform sampler2D p3d_Texture0;
+uniform mat4 p3d_ViewMatrixInverse;
+uniform vec4 fog_col;
+uniform float fog_density;
+in vec4 vcol;
+in vec2 uv;
+in vec3 wpos;
+out vec4 fragColor;
+void main() {
+    vec4 c = texture(p3d_Texture0, uv) * vcol;
+    if (c.a < 0.01) discard;
+    float d = length(p3d_ViewMatrixInverse[3].xyz - wpos);
+    float f = 1.0 - exp(-pow(d * fog_density, 2.0));
+    fragColor = vec4(mix(c.rgb, fog_col.rgb, clamp(f, 0.0, 1.0)), c.a);
+}
+"""
+
+# ячейки атласа частиц: 0 — квадратик (low-poly «кубик»), 1 — искра, 2 — перо, 3 — мягкий круг
+_FX_CELL = {"box": 0, "cube": 0, "octa": 0, "star2d": 1, "star": 1, "feather": 2,
+            "sphere": 3, "sphere_hi": 3, "disc": 3}
+_fx_atlas = {}
+
+
+def _particle_atlas():
+    """Атлас 128×128 (2×2 ячейки), рисуется PIL один раз."""
+    if "tex" in _fx_atlas:
+        return _fx_atlas["tex"]
+    from PIL import Image, ImageDraw, ImageFilter
+    S = 64
+    img = Image.new("RGBA", (S * 2, S * 2), (255, 255, 255, 0))
+    # 0: квадрат с чуть светлым центром
+    c0 = Image.new("RGBA", (S, S), (255, 255, 255, 0))
+    d = ImageDraw.Draw(c0)
+    d.rectangle([6, 6, S - 7, S - 7], fill=(205, 205, 205, 255))
+    d.rectangle([14, 14, S - 15, S - 15], fill=(255, 255, 255, 255))
+    img.paste(c0, (0, 0))
+    # 1: четырёхлучевая искра
+    c1 = Image.new("RGBA", (S, S), (255, 255, 255, 0))
+    d = ImageDraw.Draw(c1)
+    m = S / 2
+    d.polygon([(m, 2), (m + 7, m - 7), (S - 2, m), (m + 7, m + 7), (m, S - 2), (m - 7, m + 7), (2, m), (m - 7, m - 7)],
+              fill=(255, 255, 255, 255))
+    c1 = c1.filter(ImageFilter.GaussianBlur(0.8))
+    img.paste(c1, (S, 0))
+    # 2: перо (опахало + стержень)
+    c2 = Image.new("RGBA", (S, S), (255, 255, 255, 0))
+    d = ImageDraw.Draw(c2)
+    d.polygon([(m, 2), (m + 13, 18), (m + 11, 44), (m, S - 4), (m - 11, 44), (m - 13, 18)], fill=(236, 236, 236, 255))
+    for k in range(6):
+        y = 12 + k * 7
+        d.line([(m, y + 4), (m + 11, y)], fill=(200, 200, 200, 255), width=1)
+        d.line([(m, y + 4), (m - 11, y)], fill=(200, 200, 200, 255), width=1)
+    d.line([(m, 4), (m, S - 2)], fill=(255, 255, 255, 255), width=2)
+    img.paste(c2, (0, S))
+    # 3: мягкий круг
+    c3 = Image.new("RGBA", (S, S), (255, 255, 255, 0))
+    d = ImageDraw.Draw(c3)
+    d.ellipse([8, 8, S - 9, S - 9], fill=(255, 255, 255, 255))
+    c3 = c3.filter(ImageFilter.GaussianBlur(5))
+    img.paste(c3, (S, S))
+    img = img.transpose(Image.FLIP_TOP_BOTTOM)
+    tex = PandaTexture("bg3_fx_atlas")
+    tex.setup2dTexture(S * 2, S * 2, PandaTexture.T_unsigned_byte, PandaTexture.F_rgba)
+    r, g, b, a = img.split()
+    tex.setRamImageAs(Image.merge("RGBA", (b, g, r, a)).tobytes(), "BGRA")
+    tex.setMinfilter(SamplerState.FT_linear_mipmap_linear)
+    tex.setMagfilter(SamplerState.FT_linear)
+    tex.setWrapU(SamplerState.WM_clamp)
+    tex.setWrapV(SamplerState.WM_clamp)
+    _fx_atlas["tex"] = tex
+    return tex
+
+
+def _cell_uvs():
+    """(4 ячейки, 6 вершин, uv) — два треугольника на ячейку."""
+    out = np.zeros((4, 6, 2), np.float32)
+    corners = np.array([(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)], np.float32)
+    for c in range(4):
+        u0 = (c % 2) * 0.5
+        v0 = 0.5 - (c // 2) * 0.5      # верхний ряд атласа — v 0.5..1
+        out[c] = corners * 0.5 + (u0, v0)
+    return out
+
+
+class ParticleBatch:
+    """
+    Все мелкие частицы (искры, кубики, перья, пыльца, шлейфы) — ОДИН меш,
+    который каждый кадр пересобирается numpy-ем: одна отрисовка и ни одной
+    Python-сущности на частицу. Раньше каждая частица была Entity с
+    отдельным draw call и пятью property-сеттерами Ursina за кадр.
+    """
+    CORNERS = np.array([(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)], np.float32)
+
+    def __init__(self, parent, cap=800):
+        self.cap = int(cap)
+        self.n = 0
+        n = self.cap
+        self.pos = np.zeros((n, 3), np.float32)
+        self.vel = np.zeros((n, 3), np.float32)
+        self.grav = np.zeros(n, np.float32)
+        self.drag = np.zeros(n, np.float32)
+        self.t = np.zeros(n, np.float32)
+        self.life = np.ones(n, np.float32)
+        self.s0 = np.zeros(n, np.float32)
+        self.s1 = np.zeros(n, np.float32)
+        self.col = np.zeros((n, 4), np.float32)     # rgb + начальная альфа
+        self.spin = np.zeros(n, np.float32)         # град/с
+        self.ang = np.zeros(n, np.float32)          # рад
+        self.mote = np.zeros(n, np.bool_)           # альфа по синусу (пыльца)
+        self.cell = np.zeros(n, np.int8)
+        self.stretch = np.ones(n, np.float32)
+        self.uvs = _cell_uvs()
+        arr = GeomVertexArrayFormat()
+        arr.addColumn(InternalName.getVertex(), 3, Geom.NT_float32, Geom.C_point)
+        arr.addColumn(InternalName.getColor(), 4, Geom.NT_float32, Geom.C_color)
+        arr.addColumn(InternalName.getTexcoord(), 2, Geom.NT_float32, Geom.C_texcoord)
+        fmt = GeomVertexFormat.registerFormat(GeomVertexFormat(arr))
+        self.vdata = GeomVertexData("fx", fmt, Geom.UH_dynamic)
+        self.vdata.uncleanSetNumRows(6)
+        self.prim = GeomTriangles(Geom.UH_dynamic)
+        self.prim.setNonindexedVertices(0, 0)
+        geom = Geom(self.vdata)
+        geom.addPrimitive(self.prim)
+        geom.setBounds(OmniBoundingVolume())
+        gn = GeomNode("fx_batch")
+        gn.addGeom(geom)
+        gn.setBounds(OmniBoundingVolume())
+        gn.setFinal(True)
+        self.np = NodePath(gn)
+        self.np.reparentTo(parent)
+        self.np.setTexture(_particle_atlas(), 1)
+        self.np.setShader(_PARTICLE_SHADER(), 10)
+        self.np.setTransparency(TransparencyAttrib.MAlpha)
+        self.np.setDepthWrite(False)
+        self.np.setTwoSided(True)
+        self.np.setLightOff(1)
+        self.np.setBin("transparent", 5)
+
+    def add(self, mesh, pos, life, vel, grav, drag, s0, s1, c, alpha, spin, mote=False):
+        i = self.n
+        if i >= self.cap:
+            # переполнение: вытеснить самую «старую» по доле жизни
+            i = int(np.argmax(self.t[:self.n] / self.life[:self.n]))
+        else:
+            self.n += 1
+        self.pos[i] = (pos[0], pos[1], pos[2])
+        self.vel[i] = (vel[0], vel[1], vel[2])
+        self.grav[i] = grav
+        self.drag[i] = drag
+        self.t[i] = 0.0
+        self.life[i] = max(0.01, life)
+        self.s0[i] = s0
+        self.s1[i] = s1
+        self.col[i] = (c[0], c[1], c[2], alpha)
+        self.spin[i] = math.radians(spin)
+        self.ang[i] = random.uniform(0, math.tau)
+        self.mote[i] = mote
+        cell = _FX_CELL.get(mesh, 0)
+        self.cell[i] = cell
+        self.stretch[i] = 1.8 if cell == 2 else 1.0
+
+    def clear(self):
+        self.n = 0
+        self.prim.setNonindexedVertices(0, 0)
+
+    def step(self, dt, cam_np, cull=None):
+        n = self.n
+        if n == 0:
+            if self.prim.getNumVertices():
+                self.prim.setNonindexedVertices(0, 0)
+            return
+        t = self.t[:n]
+        t += dt
+        alive = t < self.life[:n]
+        if not alive.all():
+            idx = np.nonzero(alive)[0]
+            m = len(idx)
+            for a in (self.pos, self.vel, self.grav, self.drag, self.t, self.life, self.s0, self.s1,
+                      self.col, self.spin, self.ang, self.mote, self.cell, self.stretch):
+                a[:m] = a[idx]
+            self.n = n = m
+            if n == 0:
+                self.prim.setNonindexedVertices(0, 0)
+                return
+        pos, vel = self.pos[:n], self.vel[:n]
+        vel[:, 1] += self.grav[:n] * dt
+        vel *= np.maximum(0.0, 1.0 - self.drag[:n] * dt)[:, None]
+        pos += vel * dt
+        self.ang[:n] += self.spin[:n] * dt
+        k = self.t[:n] / self.life[:n]
+        size = (self.s0[:n] + (self.s1[:n] - self.s0[:n]) * k) * 0.5
+        a0 = self.col[:n, 3]
+        alpha = np.where(self.mote[:n], a0 * np.sin(k * math.pi), a0 * (1.0 - k))
+        q = cam_np.getQuat(self.np.getParent())
+        R = np.array(q.getRight(), np.float32)
+        U = np.array(q.getUp(), np.float32)
+        ang = self.ang[:n]
+        ca, sa = np.cos(ang)[:, None], np.sin(ang)[:, None]
+        # «кувыркание»: ширина квадратика дышит — похоже на вращающийся кубик
+        wob = np.where(self.cell[:n] == 0, 0.65 + 0.35 * np.abs(np.cos(ang * 0.7)), 1.0)[:, None]
+        r = (ca * R + sa * U) * (size[:, None] * wob)
+        u = (-sa * R + ca * U) * (size * self.stretch[:n])[:, None]
+        cx = self.CORNERS[:, 0][None, :, None]
+        cy = self.CORNERS[:, 1][None, :, None]
+        verts = pos[:, None, :] + r[:, None, :] * cx + u[:, None, :] * cy
+        out = np.empty((n, 6, 9), np.float32)
+        out[:, :, 0:3] = verts
+        out[:, :, 3:6] = self.col[:n, None, 0:3]
+        out[:, :, 6] = alpha[:, None]
+        out[:, :, 7:9] = self.uvs[self.cell[:n]]
+        rows = n * 6
+        self.vdata.uncleanSetNumRows(rows)
+        memoryview(self.vdata.modifyArray(0)).cast("B")[:] = out.tobytes()
+        self.prim.setNonindexedVertices(0, rows)
+
+
+_pshader = {}
+
+
+def _PARTICLE_SHADER():
+    if "s" not in _pshader:
+        _pshader["s"] = PandaShader.make(PandaShader.SL_GLSL, _PVS, _PFS)
+    return _pshader["s"]
 
 
 class Effects(Entity):
-    """Частицы, кольца, вспышки, лучи, молнии. Обновляется через step(dt)."""
+    """
+    Частицы, кольца, вспышки, лучи, молнии. Обновляется через step(dt).
+    Мелкие частицы — в ParticleBatch (один меш), крупные формы (кольца, сферы,
+    лучи) — пул сущностей.
+    """
+    BATCH_MESHES = ("box", "cube", "octa", "feather", "sphere", "star2d", "star", "disc")
 
     def __init__(self, quality=1.0, **kw):
         super().__init__(**kw)
         self.q = quality
         self.items = []
         self.pool = {}
-        self.max_items = int(120 + 380 * quality)
+        self.max_items = int(40 + 100 * quality)
         self.time_scale = 1.0
+        self.batch = ParticleBatch(self, cap=int(220 + 900 * max(0.0, quality)))
 
     @property
     def quality(self):
@@ -2132,7 +2713,11 @@ class Effects(Entity):
     def quality(self, v):
         """Меняется на лету из настроек графики."""
         self.q = max(0.0, float(v))
-        self.max_items = int(120 + 380 * self.q)
+        self.max_items = int(40 + 100 * self.q)
+        cap = int(220 + 900 * self.q)
+        if cap != self.batch.cap:
+            self.batch.np.removeNode()
+            self.batch = ParticleBatch(self, cap=cap)
 
     def _get(self, mesh):
         lst = self.pool.get(mesh)
@@ -2150,6 +2735,11 @@ class Effects(Entity):
 
     def _add(self, mesh, pos, life, vel=(0, 0, 0), grav=0.0, drag=0.0, s0=0.2, s1=0.0, c="#ffffff",
              alpha=1.0, spin=0.0, kind="p", rot=None):
+        if kind in ("p", "mote") and mesh in self.BATCH_MESHES:
+            sz0 = s0[0] if isinstance(s0, (tuple, list, Vec3)) else s0
+            sz1 = s1[0] if isinstance(s1, (tuple, list, Vec3)) else s1
+            self.batch.add(mesh, pos, life, vel, grav, drag, sz0, sz1, rgba(c), alpha, spin, kind == "mote")
+            return None
         if len(self.items) >= self.max_items:
             old = self.items.pop(0)
             self._release(old)
@@ -2167,10 +2757,16 @@ class Effects(Entity):
         fx.c = rgba(c)
         fx.a0 = alpha
         fx.spin = spin
-        fx.e.position = pos
-        fx.e.rotation = rot if rot is not None else (random.uniform(0, 360), random.uniform(0, 360), 0)
-        fx.e.scale = fx.s0
-        fx.e.color = Color(fx.c[0], fx.c[1], fx.c[2], alpha)
+        e = fx.e
+        e.setPos(pos[0], pos[1], pos[2])
+        if rot is not None:
+            e.setHpr(-rot[1], -rot[0], rot[2])
+        else:
+            e.setHpr(random.uniform(0, 360), random.uniform(0, 360), 0)
+        e.setScale(max(1e-4, fx.s0[0]), max(1e-4, fx.s0[1]), max(1e-4, fx.s0[2]))
+        # цвет Ursina хранит на дочернем узле модели — туда же и пишем
+        fx.m = e.model
+        fx.m.setColorScale(fx.c[0], fx.c[1], fx.c[2], alpha)
         self.items.append(fx)
         return fx
 
@@ -2241,6 +2837,9 @@ class Effects(Entity):
 
     def step(self, dt):
         dt *= self.time_scale
+        self.batch.step(dt, camera)
+        if not self.items:
+            return
         alive = []
         for fx in self.items:
             fx.t += dt
@@ -2253,19 +2852,19 @@ class Effects(Entity):
                 fx.vel.y += fx.grav * dt
                 if fx.drag:
                     fx.vel *= max(0.0, 1.0 - fx.drag * dt)
-                e.position += fx.vel * dt
-                if fx.spin:
-                    e.rotation_y += fx.spin * dt
-                    e.rotation_x += fx.spin * 0.7 * dt
-            s = [fx.s0[i] + (fx.s1[i] - fx.s0[i]) * (k if fx.kind != "ring" else 1 - (1 - k) ** 2) for i in range(3)]
-            e.scale = (max(1e-4, s[0]), max(1e-4, s[1]), max(1e-4, s[2]))
+                e.setPos(e.getPos() + fx.vel * dt)
+            kk = k if fx.kind != "ring" else 1 - (1 - k) ** 2
+            s0, s1 = fx.s0, fx.s1
+            e.setScale(max(1e-4, s0[0] + (s1[0] - s0[0]) * kk), max(1e-4, s0[1] + (s1[1] - s0[1]) * kk),
+                       max(1e-4, s0[2] + (s1[2] - s0[2]) * kk))
             if fx.kind == "mote":
                 a = fx.a0 * math.sin(k * math.pi)
             elif fx.kind == "marker":
                 a = fx.a0 * (0.6 + 0.4 * math.sin(fx.t * 20))
             else:
                 a = fx.a0 * (1.0 - k)
-            e.color = Color(fx.c[0], fx.c[1], fx.c[2], a)
+            c = fx.c
+            fx.m.setColorScale(c[0], c[1], c[2], a)
             alive.append(fx)
         self.items = alive
 
@@ -2273,6 +2872,7 @@ class Effects(Entity):
         for fx in self.items:
             self._release(fx)
         self.items = []
+        self.batch.clear()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2377,3 +2977,228 @@ def portrait_fallback(bird_id, size=256, evolved=False):
     dr.polygon([(s * 0.5, s * 0.22), (s * 0.64, s * 0.25), (s * 0.62, s * 0.21)], fill=(20, 20, 26, 255))
     dr.ellipse([s * 0.15, s * 0.5, s * 0.42, s * 0.72], fill=C(c["wing"]))
     return img
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  ЛОГОТИП: собственный «рубленый» шрифт + объём, обводка, свечение, блик
+# ═══════════════════════════════════════════════════════════════════════════
+#  Глифы — многоугольники на сетке высотой 14 (y вниз). Второй список — «дыры».
+
+_LOGO_GLYPHS = {
+    "B": (11, [[(0, 0), (9, 0), (11, 2), (11, 5.5), (10, 7), (11, 8.5), (11, 12), (9, 14), (0, 14)]],
+          [[(3, 3), (8, 3), (8, 5.5), (3, 5.5)], [(3, 8.5), (8, 8.5), (8, 11), (3, 11)]]),
+    "I": (3, [[(0, 0), (3, 0), (3, 14), (0, 14)]], []),
+    "R": (11.5, [[(0, 0), (9, 0), (11, 2), (11, 7), (9.6, 8.6), (11.5, 14), (8.3, 14), (6.8, 9), (3, 9),
+                  (3, 14), (0, 14)]],
+          [[(3, 3), (8, 3), (8, 6), (3, 6)]]),
+    "D": (11, [[(0, 0), (8, 0), (11, 3), (11, 11), (8, 14), (0, 14)]],
+          [[(3, 3), (7, 3), (8, 4), (8, 10), (7, 11), (3, 11)]]),
+    "G": (11, [[(2, 0), (11, 0), (11, 3), (3, 3), (3, 11), (8, 11), (8, 9), (6, 9), (6, 6.3), (11, 6.3),
+                (11, 12), (9, 14), (2, 14), (0, 12), (0, 2)]], []),
+    "A": (11, [[(0, 14), (0, 3), (3, 0), (8, 0), (11, 3), (11, 14), (8, 14), (8, 10), (3, 10), (3, 14)]],
+          [[(3, 4), (4, 3), (7, 3), (8, 4), (8, 7), (3, 7)]]),
+    "M": (14, [[(0, 14), (0, 0), (3, 0), (7, 5), (11, 0), (14, 0), (14, 14), (11, 14), (11, 5.4), (7, 10.2),
+                (3, 5.4), (3, 14)]], []),
+    "E": (10, [[(0, 0), (10, 0), (10, 3), (3, 3), (3, 5.5), (8, 5.5), (8, 8.5), (3, 8.5), (3, 11), (10, 11),
+                (10, 14), (0, 14)]], []),
+    "3": (11, [[(0, 0), (9, 0), (11, 2), (11, 5.5), (10, 7), (11, 8.5), (11, 12), (9, 14), (0, 14), (0, 11),
+                (8, 11), (8, 8.5), (3.5, 8.5), (3.5, 5.5), (8, 5.5), (8, 3), (0, 3)]], []),
+}
+_logo_cache = {}
+
+_LOGO_VS = """#version 140
+uniform mat4 p3d_ModelViewProjectionMatrix;
+in vec4 p3d_Vertex;
+in vec2 p3d_MultiTexCoord0;
+out vec2 uv;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    uv = p3d_MultiTexCoord0;
+}
+"""
+
+_LOGO_FS = """#version 140
+uniform sampler2D p3d_Texture0;
+uniform vec4 p3d_ColorScale;
+uniform float shine;
+uniform float aspect;
+out vec4 fragColor;
+in vec2 uv;
+void main() {
+    vec4 c = texture(p3d_Texture0, uv) * p3d_ColorScale;
+    float x = uv.x * aspect - (1.0 - uv.y) * 0.55;
+    float b = exp(-pow((x - shine) * 2.4, 2.0));
+    float lum = dot(c.rgb, vec3(0.3, 0.55, 0.15));
+    c.rgb += b * 0.65 * smoothstep(0.35, 0.75, lum) * c.a;
+    fragColor = c;
+}
+"""
+
+
+def title_logo_image(unit=10):
+    """PIL-картинка «BIRD GAME 3» собственным шрифтом. Возвращает (img, высота букв в долях картинки)."""
+    from PIL import Image, ImageDraw, ImageFilter
+    ss = 3                       # суперсэмплинг для гладких краёв
+    U = unit * ss
+    slant = 0.2                  # курсив
+    gap, space = 1.7, 4.6
+    big = 1.28                   # «3» крупнее
+    words = [("BIRD", 1.0), ("GAME", 1.0), ("3", big)]
+    layout = []
+    x = 0.0
+    for wi, (w, sc) in enumerate(words):
+        for ch in w:
+            layout.append((ch, x, sc))
+            x += _LOGO_GLYPHS[ch][0] * sc + gap
+        x += space - gap
+    total_w = x - space
+    H = 14.0 * big
+    pad = 3.2
+    wing_pad = 6.5
+    W = int((total_w + H * slant + pad * 2 + wing_pad) * U)
+    Hpx = int((H + pad * 2) * U)
+
+    def tf(px, py, x0, sc):
+        yy = py * sc + (H - 14.0 * sc)          # выравнивание по нижней линии
+        return ((pad + x0 + px * sc + (H - yy) * slant) * U, (pad + yy) * U)
+
+    m_main = Image.new("L", (W, Hpx), 0)
+    m_big = Image.new("L", (W, Hpx), 0)
+    for ch, x0, sc in layout:
+        _w, outer, holes = _LOGO_GLYPHS[ch]
+        dr = ImageDraw.Draw(m_big if sc > 1.0 else m_main)
+        for poly in outer:
+            dr.polygon([tf(px, py, x0, sc) for px, py in poly], fill=255)
+        for poly in holes:
+            dr.polygon([tf(px, py, x0, sc) for px, py in poly], fill=0)
+    # крыло за «3»: три пера веером
+    m_wing = Image.new("L", (W, Hpx), 0)
+    dw = ImageDraw.Draw(m_wing)
+    x3 = layout[-1][1]
+    cx, cy = tf(7.5, 7.6, x3, big)
+    for i, (ang, ln, th) in enumerate(((-18, 9.0, 2.5), (4, 11.0, 2.8), (24, 9.0, 2.4))):
+        a = math.radians(ang - 90 + 60)
+        ux, uy = math.cos(a), math.sin(a)
+        nx, ny = -uy, ux
+        L, T = ln * U, th * U
+        sx, sy = cx + ux * 3 * U, cy + uy * 3 * U
+        pts = [(sx - nx * T * 0.3, sy - ny * T * 0.3), (sx + ux * L * 0.55 - nx * T * 0.6, sy + uy * L * 0.55 - ny * T * 0.6),
+               (sx + ux * L, sy + uy * L), (sx + ux * L * 0.55 + nx * T * 0.6, sy + uy * L * 0.55 + ny * T * 0.6),
+               (sx + nx * T * 0.3, sy + ny * T * 0.3)]
+        dw.polygon(pts, fill=255)
+    down = (W // ss, Hpx // ss)
+    m_main = np.asarray(m_main.resize(down, Image.LANCZOS), dtype=np.float32) / 255.0
+    m_big = np.asarray(m_big.resize(down, Image.LANCZOS), dtype=np.float32) / 255.0
+    m_wing = np.asarray(m_wing.resize(down, Image.LANCZOS), dtype=np.float32) / 255.0
+    W, Hpx = down
+    u = unit
+    letters = np.clip(m_main + m_big, 0, 1)
+    wing = np.clip(m_wing - letters, 0, 1)
+
+    def shift(a, dx, dy):
+        out = np.zeros_like(a)
+        h, w = a.shape
+        xs, ys = max(dx, 0), max(dy, 0)
+        xe, ye = w + min(dx, 0), h + min(dy, 0)
+        out[ys:ye, xs:xe] = a[ys - dy:ye - dy, xs - dx:xe - dx]
+        return out
+
+    # объём (экструзия вниз-вправо)
+    depth = max(3, int(u * 0.9))
+    ext = np.zeros_like(letters)
+    ext_k = np.zeros_like(letters)
+    for k in range(1, depth + 1):
+        s = shift(letters, int(round(k * 0.45)), k)
+        newer = s > ext
+        ext_k = np.where(newer, k / depth, ext_k)
+        ext = np.maximum(ext, s)
+    body = np.clip(np.maximum(np.maximum(letters, ext), wing), 0, 1)
+    # обводка
+    ow = max(2, int(u * 0.35))
+    body_img = Image.fromarray((body * 255).astype(np.uint8))
+    outline = np.asarray(body_img.filter(ImageFilter.MaxFilter(ow * 2 + 1)), dtype=np.float32) / 255.0
+    glow = np.asarray(Image.fromarray((outline * 255).astype(np.uint8)).filter(
+        ImageFilter.GaussianBlur(u * 1.1)), dtype=np.float32) / 255.0
+    # градиенты заливки по высоте
+    yy = np.linspace(0.0, 1.0, Hpx, dtype=np.float32)[:, None]
+    top = pad / (H + pad * 2)
+    bot = (pad + H) / (H + pad * 2)
+    top_s = (pad + H - 14.0) / (H + pad * 2)
+    t_main = np.clip((yy - top_s) / (bot - top_s), 0, 1)
+    t_big = np.clip((yy - top) / (bot - top), 0, 1)
+
+    def grad(t, stops):
+        r = np.zeros(t.shape + (3,), dtype=np.float32)
+        for (p0, c0), (p1, c1) in zip(stops[:-1], stops[1:]):
+            k = np.clip((t - p0) / max(1e-6, p1 - p0), 0, 1)[..., None]
+            sel = ((t >= p0) & (t <= p1))[..., None]
+            r = np.where(sel, np.array(c0) * (1 - k) + np.array(c1) * k, r)
+        return r
+
+    def C(h):
+        return list(D.hex_to_rgb(h))
+
+    fill_main = grad(t_main, [(0.0, C("#ffffff")), (0.42, C("#bdf4ff")), (0.5, C("#38d6f5")),
+                              (1.0, C("#1d4ed8"))])
+    fill_big = grad(t_big, [(0.0, C("#fff6c2")), (0.38, C("#ffb84d")), (0.5, C("#ff4fd8")),
+                            (1.0, C("#7c3aed"))])
+    wing_col = grad(t_big, [(0.0, C("#ffffff")), (0.6, C("#a5f3fc")), (1.0, C("#22d3ee"))])
+    ext_col = grad(ext_k, [(0.0, C("#1e3a8a")), (1.0, C("#0b1430"))])
+    out_col = np.array(C("#050914"), dtype=np.float32)
+    rgb = np.zeros((Hpx, W, 3), dtype=np.float32)
+    alpha = np.zeros((Hpx, W), dtype=np.float32)
+
+    def over(col_, a_):
+        nonlocal rgb, alpha
+        a_ = np.clip(a_, 0, 1)[..., None]
+        rgb = rgb * (1 - a_) + col_ * a_
+        alpha = alpha + a_[..., 0] * (1 - alpha)
+
+    near3 = np.asarray(Image.fromarray(((m_big + wing) * 127).astype(np.uint8)).filter(
+        ImageFilter.GaussianBlur(u * 1.6)), dtype=np.float32) / 255.0
+    gcol = np.where((near3 > 0.01)[..., None], np.array(C("#ff4fd8")), np.array(C("#22d3ee")))
+    over(gcol, glow * 0.55)
+    over(out_col, outline)
+    over(wing_col, wing)
+    over(ext_col, ext * (1 - letters))
+    over(fill_main, m_main)
+    over(fill_big, m_big)
+    # фаска: светлый верхний край и тёмный нижний внутри букв
+    bev = max(1, int(u * 0.22))
+    hi = np.clip(letters - shift(letters, 0, bev), 0, 1)
+    lo = np.clip(letters - shift(letters, 0, -bev), 0, 1)
+    over(np.array([1.0, 1.0, 1.0]), hi * 0.75)
+    over(np.array(C("#0b1430")), lo * 0.45)
+    # «скоростной» разрез через нижнюю часть букв
+    cut_y = top_s + (bot - top_s) * 0.6
+    cut = (np.abs(yy - cut_y) < (0.9 / Hpx * max(1, u * 0.18))).astype(np.float32)
+    over(np.array(C("#0b1430")), cut * letters * 0.85)
+    img = Image.fromarray(np.dstack([np.clip(rgb, 0, 1) * 255, alpha[..., None] * 255])
+                          .astype(np.uint8), "RGBA")
+    return img, 14.0 / (H + pad * 2)
+
+
+def title_logo_texture():
+    """Кэшированная текстура логотипа: (Texture, aspect, доля высоты обычной буквы)."""
+    if "tex" not in _logo_cache:
+        from ursina import Texture
+        img, cap = title_logo_image()
+        tex = Texture(img)
+        try:
+            tex._texture.setMinfilter(SamplerState.FT_linear_mipmap_linear)
+            tex._texture.setMagfilter(SamplerState.FT_linear)
+            tex._texture.setWrapU(SamplerState.WM_clamp)
+            tex._texture.setWrapV(SamplerState.WM_clamp)
+        except Exception:
+            pass
+        _logo_cache["tex"] = (tex, img.size[0] / img.size[1], cap)
+    return _logo_cache["tex"]
+
+
+def logo_shader():
+    if "sh" not in _logo_cache:
+        try:
+            _logo_cache["sh"] = PandaShader.make(PandaShader.SL_GLSL, _LOGO_VS, _LOGO_FS)
+        except Exception:
+            _logo_cache["sh"] = None
+    return _logo_cache["sh"]

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BIRD GAME 3 v3.9 — save.py
+BIRD GAME 3 v3.10 — save.py
 Сохранение и загрузка прогресса (save.json рядом с игрой), миграции старых
 форматов, настройки, все операции с прогрессом: покупки, яйца, прокачка,
 эволюция, награды за бой, звания и Эло, Hyper Bird, админ-выдачи. Без Ursina.
@@ -65,7 +65,7 @@ def default_bird_state(bird_id):
 def default_stats():
     return {
         "battles": 0, "wins": 0, "kills": 0, "deaths": 0, "damage": 0,
-        "mutagens": 0, "best_wave": 0, "eggs": 0, "playtime": 0.0,
+        "mutagens": 0, "best_wave": 0, "eggs": 0, "bought": 0, "playtime": 0.0,
         "evolutions": 0, "top3": 0,
     }
 
@@ -97,7 +97,7 @@ def default_save():
 
 def default_last():
     return {"cat": "casual", "mode": "br", "map": "city", "difficulty": "normal", "battle_track": -1,
-            "maps": {m: list(D.maps_for_mode(m)) for m in D.MODE_ORDER}}
+            "maps": {m: list(D.maps_for_mode(m)) for m in D.MODE_ORDER}, "maps_v": 310}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -249,6 +249,11 @@ def sanitize(s):
     for m, lst in maps_src.items():
         if m in D.MODES and isinstance(lst, list):
             last["maps"][m] = [x for x in lst if x in D.maps_for_mode(m)]
+    if int(last.get("maps_v", 0) or 0) < 310:
+        # v3.10: соревновательные режимы — только на своих картах; новые карты сразу отмечены
+        for m in ("casual5", "comp", "wingman", "duel", "premier", "waves"):
+            last["maps"][m] = list(D.maps_for_mode(m))
+        last["maps_v"] = 310
     s["last"] = last
 
     try:
@@ -277,6 +282,9 @@ def sanitize(s):
             st[k] = DEFAULT_SETTINGS[k]
     if st["quality"] not in D.QUALITY_PRESETS and st["quality"] != "custom":
         st["quality"] = "medium"
+    if st["quality"] in D.QUALITY_PRESETS:
+        # пресет — источник истины (в новых версиях в него добавляются параметры)
+        st.update(D.QUALITY_PRESETS[st["quality"]]["gfx"])
     for k in BOOL_SETTINGS:
         st[k] = bool(st[k])
     if st["window_mode"] not in [m for m, _ in D.WINDOW_MODE_OPTIONS]:
@@ -510,6 +518,9 @@ class SaveManager:
             last["difficulty"] = difficulty
         if battle_track is not None:
             last["battle_track"] = battle_track
+            hist = [h for h in last.get("battle_hist", []) if isinstance(h, int)]
+            hist.append(int(battle_track))
+            last["battle_hist"] = hist[-4:]
         self.mark()
 
     # ── птицы ─────────────────────────────────────────────────────────────
@@ -603,6 +614,29 @@ class SaveManager:
         self.mark()
         return True, "", result
 
+    def buy_bird(self, bird_id, currency):
+        """Купить птицу напрямую: currency = 'sp' (свободный опыт) или 'feathers'."""
+        if bird_id not in D.BIRD_BY_ID:
+            return False, "Нет такой птицы"
+        if self.owned(bird_id):
+            return False, "Птица уже в ангаре"
+        price = D.bird_price(bird_id)
+        if currency == "sp":
+            cost = price["sp"]
+            if self.data["sp"] < cost:
+                return False, f"Не хватает {D.fmt_int(cost - self.data['sp'])} {D.SP_NAME}"
+            self.data["sp"] -= cost
+        elif currency == "feathers":
+            cost = price["feathers"]
+            if not self.spend(cost):
+                return False, f"Не хватает {D.fmt_int(cost - self.data['feathers'])} перьев"
+        else:
+            return False, "Неизвестная валюта"
+        self.add_bird(bird_id)
+        self.data["stats"]["bought"] = self.data["stats"].get("bought", 0) + 1
+        self.mark()
+        return True, f"{D.get_bird(bird_id)['name']} теперь в ангаре!"
+
     # ── прокачка ──────────────────────────────────────────────────────────
     def level_up(self, bird_id):
         st = self.bird(bird_id)
@@ -670,9 +704,10 @@ class SaveManager:
             s["wins"] += 1
         if result.get("died"):
             s["deaths"] += 1
-        if result.get("mode") in ("br", "carpet") and result.get("place", 99) <= 3:
+        base = D.mode_base(result.get("mode"))
+        if base in ("br", "carpet") and result.get("place", 99) <= 3:
             s["top3"] += 1
-        if result.get("mode") == "waves":
+        if base == "waves":
             s["best_wave"] = max(s["best_wave"], int(result.get("wave", 0)))
         msgs = []
         mode = result.get("mode")
